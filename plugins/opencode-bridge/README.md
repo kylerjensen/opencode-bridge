@@ -42,7 +42,7 @@ If Claude says the tools aren't available, the plugin's MCP server hasn't starte
 
 | Tier | Default model | Used for |
 | --- | --- | --- |
-| `free` | `opencode/glm-5.3-flash-free` | No cost at all. Claude asks you once per session, then prefers it |
+| `free` | `opencode/deepseek-v4.1-flash-free` | No cost at all. Claude asks you once per session, then prefers it |
 | `flash` | `opencode-go/glm-5.3-flash` | `oc_ask` by default: summaries, bulk reading |
 | `code` | `opencode-go/glm-5.3` | `oc_code` by default |
 | `pro` | `opencode-go/kimi-k3.1-pro` | Harder reasoning |
@@ -53,16 +53,18 @@ Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which ma
 
 **Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It maps to opencode's `--variant`, and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
 
-**Fallback.** If a model returns an overload or availability error, or sends nothing for two minutes (`OC_STALL_SECONDS`), the bridge stops it and tries the tier's next model, undoing any half-finished edit first. Account errors such as a bad key or a used-up plan don't fall back. Every try is listed in `attempts`, and tokens and cost add up across them. The default fallbacks:
+**Fallback.** Before a call, the bridge checks each tier's models against OpenCode's live model lists (`https://opencode.ai/inference/v1/models` and `/inference/go/v1/models`) and skips any that OpenCode no longer offers, because free models come and go every few weeks. When every listed free model is gone, it tries other free models on the live list. If the lists can't be read, it uses its own list.
+
+Then, if a model returns an overload or availability error, or hasn't finished a single step within three minutes (`OC_STALL_SECONDS`), the bridge stops it and tries the tier's next model. It retries only a model that failed before doing any work. A model that already read, wrote or ran something keeps its work on the branch, because starting over on another model would pay for all of it again. Account errors such as a bad key or a used-up plan don't fall back either. Every try is listed in `attempts`, with the raw error, and tokens and cost add up across them. The default chains:
 
 | Tier | Then tries |
 | --- | --- |
-| `free` | `opencode/deepseek-v4.1-flash-free`, `opencode/mimo-v2.6-flash-free`, then the paid `opencode-go/glm-5.3-flash` |
+| `free` | `opencode/hy4-flash-free`, `opencode/mimo-v2.6-flash-free`, `opencode/nemotron-3.5-lightning-free`, `opencode/iceman-free`, then the paid `opencode-go/glm-5.3-flash` |
 | `flash` | `opencode-go/deepseek-v4.1-flash`, `opencode-go/qwen3.8-flash` |
-| `code` | `opencode-go/kimi-k2.7-code`, `opencode-go/deepseek-v4-pro` |
+| `code` | `opencode-go/deepseek-v4-pro`, `opencode-go/qwen3.8-max` |
 | `pro` | `opencode-go/deepseek-v4-pro`, `opencode-go/qwen4-max` |
 
-Set your own with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn it off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`. A paid tier never falls back to a free model, since you agreed to free models only when asked.
+The free chain starts with models whose providers, per OpenCode's docs, keep no data or don't train on it (DeepSeek V4.1 Flash Free and Hy4 Flash Free). Set your own chains with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn fallback off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`, and skip the live check with `OC_LIVE_CATALOG=off`. A paid tier never falls back to a free model, since you agreed to free models only when asked.
 
 **Verify.** `oc_code` takes `verify`, a shell command such as `npm test`. The bridge tells the model the command must pass, runs it in the worktree afterward, and returns `verify.passed`, the exit code and the output's tail. Claude can then judge the result without reading the whole diff.
 
@@ -76,7 +78,7 @@ Each `oc_ask` and `oc_code` result includes `savings`, and `oc_stats` adds them 
 
 - **Work:** OpenCode's input, output and reasoning tokens, plus a tenth of its cached input. That's roughly what Claude would have spent doing the task itself.
 - **Overhead:** what the hand-off cost Claude. That's about 150 tokens per tool call, plus the brief, the results and the diff to review, at 4 characters per token.
-- **Saved:** work minus overhead. It leaves out Claude redoing failed work or running tests on the result, so treat it as an upper bound.
+- **Saved:** work minus overhead. Only a run that produced something usable counts as work: an answer, a plan, or an edit whose `verify` check passed (or that had none). A run that failed, changed nothing or failed its check counts as overhead only, so it shows as a loss, and `oc_stats` reports those runs as `unusable` with their OpenCode spend as `wasted_usd`. It leaves out Claude redoing work itself afterward, so treat it as an upper bound.
 
 The log records numbers only: tool, model, status, tokens, cost and sizes, never prompts, code or file names. It lives in the plugin's data folder, which a cloud session doesn't keep after it ends, so there `oc_stats` covers the current session. Your OpenCode dashboard keeps the cost side for good.
 

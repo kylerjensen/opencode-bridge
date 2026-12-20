@@ -8,7 +8,7 @@ import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
 import { record, runSavings, stats } from "./usage.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.2.1" });
 
 const tier = z
   .enum(["free", "flash", "code", "pro"])
@@ -70,6 +70,9 @@ async function respond(kind: "oc_ask" | "oc_code", args: object, run: (progress:
       brief_chars,
       result_chars: JSON.stringify(out).length,
       review_chars: Number(out.diff_chars ?? 0),
+      usable:
+        out.status === "ok" &&
+        (kind === "oc_ask" || out.mode === "plan" || ((out.files_changed?.length ?? 0) > 0 && out.verify?.passed !== false)),
     };
     await record(event);
     return { ...out, savings: runSavings(event) };

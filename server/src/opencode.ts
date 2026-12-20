@@ -59,6 +59,8 @@ export class EventCollector {
   errors: string[] = [];
   /** Model steps started so far, and the last tool used: for progress reports while a run is going. */
   steps = 0;
+  /** Steps the model has finished: proof that it is answering. */
+  stepsFinished = 0;
   lastTool?: string;
 
   handle(line: string): void {
@@ -90,6 +92,7 @@ export class EventCollector {
         break;
       }
       case "step_finish": {
+        this.stepsFinished++;
         this.cost += num(part.cost);
         const t = part.tokens ?? {};
         this.tokens.input += num(t.input);
@@ -237,7 +240,11 @@ export interface RunOptions {
   input?: string;
   /** Pass one in to watch the run's events as they arrive. */
   collector?: EventCollector;
-  /** Stop the run if opencode sends no event for this long: a slow or stuck model. */
+  /**
+   * Stop the run if the model hasn't finished a single step this long after it last showed life.
+   * Only before its first finished step: once it's answering, a long write or test run is
+   * silent on opencode's event stream, and cutting it off would throw away paid work.
+   */
   stallMs?: number;
 }
 
@@ -269,7 +276,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     };
     const watchdog = opts.stallMs
       ? setInterval(() => {
-          if (Date.now() - lastEvent > opts.stallMs!) {
+          if (collector.stepsFinished === 0 && Date.now() - lastEvent > opts.stallMs!) {
             stalled = true;
             stop();
           }
@@ -312,11 +319,13 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
 
 /** Turns a raw error into a short, actionable hint. */
 export function explainError(msg: string): string {
+  if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
+    return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return "OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY.";
+    return `OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
     return "This session can't reach opencode.ai. Add a network secret (or an allowed domain) for opencode.ai on the cloud environment.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
-    return "OpenCode Go's usage limit was reached. Wait for the 5-hour window to reset, or use a model with remaining allowance.";
+    return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;
 }

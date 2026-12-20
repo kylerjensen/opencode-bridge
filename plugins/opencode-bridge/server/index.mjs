@@ -3421,9 +3421,9 @@ var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
 function isRecursive(inst, stack, resolve) {
-  const cached2 = recursive.get(inst);
-  if (cached2 !== void 0)
-    return cached2 ? PROVEN : NONE;
+  const cached3 = recursive.get(inst);
+  if (cached3 !== void 0)
+    return cached3 ? PROVEN : NONE;
   if (stack.has(inst))
     return PROVEN;
   stack.add(inst);
@@ -5451,13 +5451,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -11431,18 +11431,18 @@ function installExtensions(protocol, extensions, existing, register, contextFor2
     writeExtensionCapability(protocol, extension.id, {}, register);
     return extension.setup(contextFor2(extension.id, ids));
   };
-  let pending;
+  let pending2;
   for (const extension of extensions) {
-    if (pending !== void 0) {
-      pending = pending.then(() => setUp(extension));
+    if (pending2 !== void 0) {
+      pending2 = pending2.then(() => setUp(extension));
       continue;
     }
     const result = setUp(extension);
-    if (isThenable(result)) pending = Promise.resolve(result);
+    if (isThenable(result)) pending2 = Promise.resolve(result);
   }
-  if (pending !== void 0) {
-    state.ready = pending;
-    pending.then(() => {
+  if (pending2 !== void 0) {
+    state.ready = pending2;
+    pending2.then(() => {
       state.ready = void 0;
     }, () => {
     });
@@ -22685,8 +22685,8 @@ var StdioServerTransport = class {
 };
 
 // src/tools.ts
-import { execFile as execFile3 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
 import { randomBytes } from "node:crypto";
 import fs3 from "node:fs/promises";
 import os2 from "node:os";
@@ -22719,6 +22719,8 @@ var EventCollector = class {
   errors = [];
   /** Model steps started so far, and the last tool used: for progress reports while a run is going. */
   steps = 0;
+  /** Steps the model has finished: proof that it is answering. */
+  stepsFinished = 0;
   lastTool;
   handle(line) {
     const trimmed = line.trim();
@@ -22748,6 +22750,7 @@ var EventCollector = class {
         break;
       }
       case "step_finish": {
+        this.stepsFinished++;
         this.cost += num(part.cost);
         const t = part.tokens ?? {};
         this.tokens.input += num(t.input);
@@ -22900,7 +22903,7 @@ function runOpencode(opts) {
       setTimeout(() => child.kill("SIGKILL"), 5e3).unref();
     };
     const watchdog = opts.stallMs ? setInterval(() => {
-      if (Date.now() - lastEvent > opts.stallMs) {
+      if (collector.stepsFinished === 0 && Date.now() - lastEvent > opts.stallMs) {
         stalled = true;
         stop();
       }
@@ -22939,12 +22942,14 @@ function runOpencode(opts) {
   });
 }
 function explainError(msg) {
+  if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
+    return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return "OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY.";
+    return `OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
     return "This session can't reach opencode.ai. Add a network secret (or an allowed domain) for opencode.ai on the cloud environment.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
-    return "OpenCode Go's usage limit was reached. Wait for the 5-hour window to reset, or use a model with remaining allowance.";
+    return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;
 }
 
@@ -22956,7 +22961,7 @@ import path2 from "node:path";
 var execFileP2 = promisify2(execFile2);
 var CONFIG_FILE = ".opencode-bridge.json";
 var DEFAULT_TIERS = {
-  free: "opencode/glm-5.3-flash-free",
+  free: "opencode/deepseek-v4.1-flash-free",
   flash: "opencode-go/glm-5.3-flash",
   code: "opencode-go/glm-5.3",
   pro: "opencode-go/kimi-k3.1-pro"
@@ -22996,9 +23001,15 @@ function isFreeModel(model) {
   return model.startsWith("opencode/") || /-free$/.test(model) || /contributor/.test(model);
 }
 var DEFAULT_FALLBACKS = {
-  free: ["opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free", "opencode-go/glm-5.3-flash"],
+  free: [
+    "opencode/hy4-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/iceman-free",
+    "opencode-go/glm-5.3-flash"
+  ],
   flash: ["opencode-go/deepseek-v4.1-flash", "opencode-go/qwen3.8-flash"],
-  code: ["opencode-go/kimi-k2.7-code", "opencode-go/deepseek-v4-pro"],
+  code: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen3.8-max"],
   pro: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen4-max"]
 };
 function freeAllowed(repo) {
@@ -23031,28 +23042,103 @@ function maxTaskMs(repo) {
   return Math.max(1, Math.min(minutes, 60)) * 6e4;
 }
 
-// src/tools.ts
+// src/catalog.ts
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
 var execFileP3 = promisify3(execFile3);
+var LISTS = {
+  opencode: "https://opencode.ai/inference/v1/models",
+  go: "https://opencode.ai/inference/go/v1/models"
+};
+var TTL_MS = 10 * 6e4;
+var cached2;
+var pending;
+async function fetchList(url2) {
+  if (process.env.OC_LIVE_CATALOG_URL_BASE) url2 = url2.replace("https://opencode.ai", process.env.OC_LIVE_CATALOG_URL_BASE);
+  const args = ["-sS", "--fail", "--max-time", "8", url2];
+  try {
+    const { stdout } = await execFileP3("curl", args, { maxBuffer: 20 * 1024 * 1024 });
+    const body = JSON.parse(stdout);
+    if (!Array.isArray(body.data)) return void 0;
+    const out = /* @__PURE__ */ new Map();
+    for (const m of body.data) {
+      if (typeof m?.id !== "string") continue;
+      if (m.type && m.type !== "chat") continue;
+      const input = m.cost?.text?.input?.price;
+      const output = m.cost?.text?.output?.price;
+      out.set(m.id, {
+        id: m.id,
+        free: input === 0 && output === 0,
+        tools: m.capabilities?.tools?.supported !== false,
+        ...m.go ? { training: m.go.training === true, zdr: m.go.zdr === true } : {}
+      });
+    }
+    return out.size ? out : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function liveCatalog() {
+  if (process.env.OC_LIVE_CATALOG === "off") return Promise.resolve(void 0);
+  if (cached2 && Date.now() - cached2.at < TTL_MS) return Promise.resolve(cached2.value);
+  pending ??= (async () => {
+    const [opencode, go] = await Promise.all([fetchList(LISTS.opencode), fetchList(LISTS.go)]);
+    const value = opencode || go ? { opencode: opencode ?? /* @__PURE__ */ new Map(), go: go ?? /* @__PURE__ */ new Map() } : void 0;
+    cached2 = { at: Date.now(), value };
+    pending = void 0;
+    return value;
+  })();
+  return pending;
+}
+function lookup(catalog, model) {
+  const [provider, ...rest] = model.split("/");
+  const id = rest.join("/");
+  if (provider === "opencode") return catalog.opencode.get(id);
+  if (provider === "opencode-go") return catalog.go.get(id);
+  return void 0;
+}
+function covers(catalog, model) {
+  const provider = model.split("/")[0];
+  return provider === "opencode" && catalog.opencode.size > 0 || provider === "opencode-go" && catalog.go.size > 0;
+}
+
+// src/tools.ts
+var execFileP4 = promisify4(execFile4);
 var MAX_CHARS = () => Number(process.env.OC_MAX_RESULT_CHARS ?? 6e3);
 function clip(text, max = MAX_CHARS()) {
   return text.length <= max ? text : `${text.slice(0, max)}
 \u2026[clipped ${text.length - max} chars]`;
 }
 async function git(cwd, args) {
-  const { stdout } = await execFileP3("git", args, { cwd, maxBuffer: 20 * 1024 * 1024 });
+  const { stdout } = await execFileP4("git", args, { cwd, maxBuffer: 20 * 1024 * 1024 });
   return stdout;
 }
 function usage(model, r) {
   return { model, session_id: r.sessionID, tokens: r.tokens, cost_usd: Number(r.cost.toFixed(6)) };
 }
 function failure2(r) {
-  if (r.stalled) return "The model stopped responding.";
+  if (r.stalled) return `The model didn't start answering within ${Math.round(STALL_MS() / 1e3)} seconds.`;
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
   if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
   return void 0;
 }
-var STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 120) * 1e3;
+var STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 180) * 1e3;
+async function liveChain(models, explicit) {
+  const catalog = await liveCatalog();
+  if (!catalog) return { models, skipped: [] };
+  const kept = [];
+  const skipped = [];
+  models.forEach((m, i) => {
+    if (explicit && i === 0 || !covers(catalog, m) || lookup(catalog, m)) kept.push(m);
+    else skipped.push({ model: m, outcome: "skipped", seconds: 0, error: "OpenCode doesn't list this model now" });
+  });
+  if (isFreeModel(models[0]) && !kept.some(isFreeModel)) {
+    const extra = [...catalog.opencode.values()].filter((m) => m.free && m.tools).map((m) => `opencode/${m.id}`);
+    kept.unshift(...extra.slice(0, 4));
+  }
+  return { models: kept.length ? kept : models, skipped };
+}
 function retryable(r) {
   if (r.stalled) return true;
   if (r.timedOut) return false;
@@ -23069,7 +23155,7 @@ async function runWithFallback(opts) {
   const bin = await ensureOpencode();
   const { env } = await prepareConfig();
   const deadline = Date.now() + opts.budgetMs;
-  const attempts = [];
+  const attempts = [...opts.skipped ?? []];
   const total = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
   let cost = 0;
   let r;
@@ -23093,7 +23179,8 @@ async function runWithFallback(opts) {
       seconds: Math.round((Date.now() - started) / 1e3),
       ...err ? { error: err } : {}
     });
-    if (!err || !retryable(r) || Date.now() >= deadline - 5e3) break;
+    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
+    if (!err || !retryable(r) || didWork || Date.now() >= deadline - 5e3) break;
   }
   return { r: { ...r, tokens: total, cost }, model, attempts };
 }
@@ -23110,7 +23197,11 @@ async function ocAsk(input, cwd = process.cwd(), progress) {
   }
   let repoCfg;
   for (const root of roots) repoCfg = await checkRepo(root);
-  const models = resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback });
+  const chain = await liveChain(
+    resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback }),
+    Boolean(input.model)
+  );
+  const models = chain.models;
   const scratch = await fs3.mkdtemp(path3.join(os2.tmpdir(), "oc-ask-"));
   try {
     const { r, model, attempts } = await runWithFallback({
@@ -23123,7 +23214,8 @@ async function ocAsk(input, cwd = process.cwd(), progress) {
       cwd: scratch,
       input: input.prompt,
       budgetMs: (input.timeout_s ?? 180) * 1e3,
-      progress
+      progress,
+      skipped: chain.skipped
     });
     const err = failure2(r);
     return {
@@ -23283,7 +23375,11 @@ async function ocCode(input, cwd = process.cwd(), progress) {
     created = true;
   }
   const repoCfg = await checkRepo(snapshotOf ?? root);
-  const models = resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback });
+  const chain = await liveChain(
+    resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback }),
+    Boolean(input.model)
+  );
+  const models = chain.models;
   const startHead = (await git(workRoot, ["rev-parse", "HEAD"])).trim();
   const workDir = snapshotOf ? workRoot : path3.join(workRoot, path3.relative(root, dir));
   const discard = async () => {
@@ -23316,7 +23412,8 @@ When you're done, this command must pass: ${input.verify}` : input.task;
       input: task,
       budgetMs: Math.min((input.timeout_s ?? Infinity) * 1e3, maxTaskMs(repoCfg)),
       progress,
-      // A slow or failed model may have left half an edit behind: start the next one clean.
+      skipped: chain.skipped,
+      // A model that failed before doing work may still have left a stray file: start the next one clean.
       beforeRetry: async () => {
         await git(workRoot, ["reset", "-q", "--hard", startHead]);
         await git(workRoot, ["clean", "-fdq"]);
@@ -23406,7 +23503,7 @@ async function runVerify(command, cwd, timeoutMs) {
   const started = Date.now();
   const tail = (t) => t.slice(-1500);
   try {
-    const { stdout, stderr } = await execFileP3("bash", ["-c", command], { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileP4("bash", ["-c", command], { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 });
     return { command, passed: true, exit_code: 0, seconds: Math.round((Date.now() - started) / 1e3), output_tail: tail(`${stdout}${stderr}`.trim()) };
   } catch (e) {
     const err = e;
@@ -23451,10 +23548,16 @@ function overheadTokens(e) {
   const chars = e.type === "run" ? e.brief_chars + e.result_chars + e.review_chars : e.result_chars;
   return CALL_OVERHEAD_TOKENS + charsToTokens(chars);
 }
+var isUsable = (e) => e.usable ?? e.status === "ok";
 function runSavings(e) {
-  const work = workTokens(e.tokens);
+  const usable = isUsable(e);
+  const work = usable ? workTokens(e.tokens) : 0;
   const overhead = overheadTokens({ ...e, ts: "", session: "" });
-  return { opencode_cost_usd: e.cost_usd, est_claude_tokens_saved: work - overhead };
+  return {
+    opencode_cost_usd: e.cost_usd,
+    est_claude_tokens_saved: work - overhead,
+    ...usable ? {} : { note: "Nothing usable came back, so this run saved no Claude work and its hand-off cost counts as a loss." }
+  };
 }
 async function stats(scope, sinceDays) {
   let text = "";
@@ -23482,6 +23585,8 @@ async function stats(scope, sinceDays) {
   let overhead = 0;
   let runs = 0;
   let failed = 0;
+  let unusable = 0;
+  let wasted = 0;
   let first;
   for (const e of events) {
     first ??= e.ts;
@@ -23494,7 +23599,11 @@ async function stats(scope, sinceDays) {
     m.calls++;
     m.cost_usd = Number((m.cost_usd + e.cost_usd).toFixed(6));
     cost += e.cost_usd;
-    work += workTokens(e.tokens);
+    if (isUsable(e)) work += workTokens(e.tokens);
+    else {
+      unusable++;
+      wasted += e.cost_usd;
+    }
     for (const k of Object.keys(tokens)) tokens[k] += e.tokens[k] ?? 0;
   }
   return {
@@ -23504,12 +23613,14 @@ async function stats(scope, sinceDays) {
     by_tool,
     by_model,
     failed,
+    unusable,
+    wasted_usd: Number(wasted.toFixed(6)),
     opencode: { cost_usd: Number(cost.toFixed(6)), tokens },
     est_claude_work_tokens: work,
     est_claude_overhead_tokens: overhead,
     est_claude_tokens_saved: work - overhead,
     log: logPath(),
-    method: "Estimates. Work = OpenCode's input + output + reasoning tokens, plus a tenth of its cached input: roughly what Claude would have spent doing the task itself. Overhead = Claude's cost of the hand-off: about 150 tokens per tool call, plus the brief, the results and the diff to review at 4 characters per token. Saved = work minus overhead. It doesn't count Claude redoing failed work or running tests on the result, so treat it as an upper bound."
+    method: "Estimates. Work = OpenCode's input + output + reasoning tokens, plus a tenth of its cached input: roughly what Claude would have spent doing the task itself. Only runs that produced something usable (an answer, or an edit whose check passed) count as work; the rest count as overhead only. Overhead = Claude's cost of the hand-off: about 150 tokens per tool call, plus the brief, the results and the diff to review at 4 characters per token. Saved = work minus overhead. It doesn't count Claude redoing work itself afterward, so treat it as an upper bound."
   };
 }
 
@@ -23587,7 +23698,7 @@ function runningResult(job) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
+var server = new McpServer({ name: "opencode-bridge", version: "0.2.1" });
 var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
   "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
 );
@@ -23621,7 +23732,8 @@ async function respond(kind, args, run, wait) {
       cost_usd: Number(out.cost_usd ?? 0),
       brief_chars,
       result_chars: JSON.stringify(out).length,
-      review_chars: Number(out.diff_chars ?? 0)
+      review_chars: Number(out.diff_chars ?? 0),
+      usable: out.status === "ok" && (kind === "oc_ask" || out.mode === "plan" || (out.files_changed?.length ?? 0) > 0 && out.verify?.passed !== false)
     };
     await record2(event);
     return { ...out, savings: runSavings(event) };
