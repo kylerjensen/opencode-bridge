@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "opencode": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/server/index.mjs"
+      ],
+      "env": {
+        "OC_BRIDGE_API_KEY": "${user_config.opencode_api_key}",
+        "OC_BRIDGE_REQUIRE_OPTIN": "${user_config.require_repo_optin}"
+      }
+    }
+  }
+}

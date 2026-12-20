@@ -1,0 +1,17 @@
+{
+  "name": "opencode-bridge",
+  "owner": {
+    "name": "kylerjensen",
+    "url": "https://github.com/kylerjensen"
+  },
+  "metadata": {
+    "description": "OpenCode Bridge: let Claude Code delegate work to cheaper OpenCode models."
+  },
+  "plugins": [
+    {
+      "name": "opencode-bridge",
+      "source": "./plugins/opencode-bridge",
+      "description": "Lets Claude hand questions and coding tasks to cheaper OpenCode models (OpenCode Go or Zen), to save Claude usage."
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+#!/usr/bin/env node
+// Stand-in for `opencode run --format json`, emitting the same event shapes.
+import fs from "node:fs";
+const args = process.argv.slice(2);
+if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), cfg: process.env.OPENCODE_CONFIG, key: process.env.OC_BRIDGE_EFFECTIVE_KEY ?? null }) + "\n");
+const agent = args[args.indexOf("--agent") + 1];
+const msg = fs.readFileSync(0, "utf8");
+const sid = "ses_fake123";
+const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
+if (process.env.FAKE_FAIL === "auth") { emit("error", { error: { name: "APIError", data: { message: "401 Unauthorized: invalid api key" } } }); process.exit(0); }
+if (process.env.FAKE_SLEEP) { setTimeout(() => {}, 60000); }
+else {
+emit("step_start", { part: { id: "p0", type: "step-start" } });
+if (agent === "build") {
+  emit("tool_use", { part: { tool: "write", state: { status: "completed" } } });
+  fs.writeFileSync("hello.txt", `done: ${msg}\n`);
+  emit("text", { part: { id: "t1", type: "text", text: "Created hello" } });
+  emit("text", { part: { id: "t1", type: "text", text: ".txt with the message." } });
+} else if (agent === "plan") {
+  emit("tool_use", { part: { tool: "read", state: { status: "completed" } } });
+  emit("text", { part: { id: "t1", type: "text", text: "Plan: 1) do X 2) do Y" } });
+} else {
+  emit("text", { part: { id: "t1", type: "text", text: "pong: " } });
+  emit("text", { part: { id: "t1", type: "text", text: msg } });
+}
+emit("step_finish", { part: { id: "p1", type: "step-finish", reason: "stop", cost: 0.00037, tokens: { input: 120, output: 54, reasoning: 0, cache: { read: 10, write: 0 } } } });
+}

@@ -1,0 +1,291 @@
+// Locating, installing and running the opencode CLI, and parsing its JSON events.
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+import { constants as fsConstants } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const execFileP = promisify(execFile);
+
+/** opencode version the bridge installs when none is on PATH. Bump deliberately. */
+export const OPENCODE_VERSION = "1.19.6";
+
+export interface Tokens {
+  input: number;
+  output: number;
+  reasoning: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface RunResult {
+  ok: boolean;
+  /** All text the model produced, in order. */
+  text: string;
+  /** The last text part: usually the final answer or summary. */
+  finalText: string;
+  sessionID?: string;
+  tokens: Tokens;
+  cost: number;
+  /** Count of tool calls by tool name. */
+  tools: Record<string, number>;
+  errors: string[];
+  timedOut: boolean;
+  exitCode: number | null;
+  stderrTail: string;
+}
+
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function errorMessage(err: unknown): string {
+  if (!err || typeof err !== "object") return String(err ?? "unknown error");
+  const e = err as { name?: string; message?: string; data?: { message?: string } };
+  return e.data?.message ?? e.message ?? e.name ?? JSON.stringify(err);
+}
+
+/** Collects `opencode run --format json` events, one JSON object per line. */
+export class EventCollector {
+  private parts = new Map<string, string>();
+  private order: string[] = [];
+  private anon = 0;
+  sessionID?: string;
+  tokens: Tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  cost = 0;
+  tools: Record<string, number> = {};
+  errors: string[] = [];
+
+  handle(line: string): void {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) return;
+    let ev: any;
+    try {
+      ev = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (typeof ev.sessionID === "string") this.sessionID = ev.sessionID;
+    const part = ev.part ?? {};
+    switch (ev.type) {
+      case "text": {
+        // Text arrives as deltas that share a part id.
+        const id = typeof part.id === "string" ? part.id : `anon-${this.anon++}`;
+        if (!this.parts.has(id)) this.order.push(id);
+        this.parts.set(id, (this.parts.get(id) ?? "") + (typeof part.text === "string" ? part.text : ""));
+        break;
+      }
+      case "tool_use": {
+        const name = typeof part.tool === "string" ? part.tool : "unknown";
+        this.tools[name] = (this.tools[name] ?? 0) + 1;
+        break;
+      }
+      case "step_finish": {
+        this.cost += num(part.cost);
+        const t = part.tokens ?? {};
+        this.tokens.input += num(t.input);
+        this.tokens.output += num(t.output);
+        this.tokens.reasoning += num(t.reasoning);
+        this.tokens.cacheRead += num(t.cache?.read);
+        this.tokens.cacheWrite += num(t.cache?.write);
+        break;
+      }
+      case "error":
+        this.errors.push(errorMessage(ev.error));
+        break;
+      default:
+        break;
+    }
+  }
+
+  get texts(): string[] {
+    return this.order.map((id) => this.parts.get(id) ?? "").filter((t) => t.trim().length > 0);
+  }
+}
+
+async function isExecutable(p: string): Promise<boolean> {
+  try {
+    await fs.access(p, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findOnPath(name: string): Promise<string | undefined> {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    if (await isExecutable(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+export function dataDir(): string {
+  return process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), ".cache", "opencode-bridge");
+}
+
+let resolving: Promise<string> | undefined;
+
+/**
+ * Finds an opencode binary: OC_BRIDGE_OPENCODE_BIN, then `opencode` on PATH, then a copy
+ * the bridge installs from npm into its data directory on first use.
+ */
+export function ensureOpencode(log: (msg: string) => void = () => {}): Promise<string> {
+  resolving ??= (async () => {
+    const explicit = process.env.OC_BRIDGE_OPENCODE_BIN;
+    if (explicit) return explicit;
+    const onPath = await findOnPath("opencode");
+    if (onPath) return onPath;
+    const prefix = path.join(dataDir(), `opencode-${OPENCODE_VERSION}`);
+    const bin = path.join(prefix, "node_modules", ".bin", "opencode");
+    if (await isExecutable(bin)) return bin;
+    log(`Installing opencode-ai@${OPENCODE_VERSION} into ${prefix}`);
+    await fs.mkdir(prefix, { recursive: true });
+    await execFileP(
+      "npm",
+      ["install", "--prefix", prefix, "--no-audit", "--no-fund", "--no-save", `opencode-ai@${OPENCODE_VERSION}`],
+      { timeout: 300_000, maxBuffer: 10 * 1024 * 1024 },
+    );
+    if (!(await isExecutable(bin))) throw new Error(`opencode install finished but ${bin} is missing`);
+    return bin;
+  })();
+  // Let a failed install be retried on the next call.
+  resolving.catch(() => {
+    resolving = undefined;
+  });
+  return resolving;
+}
+
+/** opencode config the bridge runs with. Coding defaults plus a no-tools "ask" agent. */
+export const BASE_CONFIG: Record<string, any> = {
+  $schema: "https://opencode.ai/config.json",
+  autoupdate: false,
+  share: "disabled",
+  permission: {
+    edit: "allow",
+    webfetch: "deny",
+    websearch: "deny",
+    external_directory: "deny",
+    bash: {
+      "*": "allow",
+      "git push*": "deny",
+      "git remote*": "deny",
+      "curl *": "deny",
+      "wget *": "deny",
+      "ssh *": "deny",
+      "scp *": "deny",
+      "sudo *": "deny",
+      "rm -rf /*": "deny",
+    },
+  },
+  agent: {
+    ask: {
+      description: "Answer a question with no tools",
+      mode: "primary",
+      prompt:
+        "Answer the question directly and concisely. Do not use tools. If asked for JSON, return only valid JSON with no code fences.",
+      tools: {
+        write: false, edit: false, bash: false, read: false, grep: false, glob: false, list: false,
+        webfetch: false, websearch: false, skill: false, task: false, todowrite: false, todoread: false,
+      },
+    },
+  },
+};
+
+/**
+ * Writes the runtime opencode config: BASE_CONFIG plus the Go provider key reference when a
+ * key is in use. The key itself travels by environment variable and is never written to disk.
+ */
+export async function prepareConfig(): Promise<{ env: Record<string, string> }> {
+  const config: Record<string, any> = structuredClone(BASE_CONFIG);
+  const key =
+    process.env.OC_BRIDGE_API_KEY?.trim() ||
+    process.env.OPENCODE_API_KEY?.trim() ||
+    // In a cloud session the agent proxy adds the real key from a network secret.
+    (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
+  const env: Record<string, string> = {};
+  if (key) {
+    const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
+    config.provider = { "opencode-go": keyRef, opencode: keyRef };
+    env.OC_BRIDGE_EFFECTIVE_KEY = key;
+  }
+  const dir = dataDir();
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "opencode.runtime.json");
+  await fs.writeFile(file, JSON.stringify(config, null, 2));
+  env.OPENCODE_CONFIG = file;
+  return { env };
+}
+
+export interface RunOptions {
+  bin: string;
+  args: string[];
+  cwd: string;
+  env?: Record<string, string>;
+  timeoutMs: number;
+  /** Prompt text, sent on stdin. opencode quotes multi-word positional arguments, stdin it keeps verbatim. */
+  input?: string;
+}
+
+export function runOpencode(opts: RunOptions): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const collector = new EventCollector();
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+    // opencode picks its project directory from --dir, else PWD, so set both: the worktree,
+    // never the directory Claude Code happened to start in.
+    const child = spawn(opts.bin, [...opts.args, "--dir", opts.cwd], {
+      cwd: opts.cwd,
+      env: { ...process.env, ...opts.env, PWD: opts.cwd },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(opts.input ?? "");
+    const rl = createInterface({ input: child.stdout });
+    rl.on("line", (line) => collector.handle(line));
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = (stderr + chunk.toString()).slice(-4000);
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+    }, opts.timeoutMs);
+    const finish = (exitCode: number | null, spawnError?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (spawnError) collector.errors.push(`could not start opencode: ${spawnError.message}`);
+      const texts = collector.texts;
+      resolve({
+        ok: !timedOut && collector.errors.length === 0 && exitCode === 0,
+        text: texts.join("\n\n"),
+        finalText: texts.at(-1) ?? "",
+        sessionID: collector.sessionID,
+        tokens: collector.tokens,
+        cost: collector.cost,
+        tools: collector.tools,
+        errors: collector.errors,
+        timedOut,
+        exitCode,
+        stderrTail: stderr.trim().slice(-1500),
+      });
+    };
+    child.on("error", (err) => finish(null, err));
+    // "close" fires after stdout has ended, so every line has been handled.
+    child.on("close", (code) => finish(code));
+  });
+}
+
+/** Turns a raw error into a short, actionable hint. */
+export function explainError(msg: string): string {
+  if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
+    return "OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY.";
+  if (/agent proxy|tunnel|403 forbidden/i.test(msg))
+    return "This session can't reach opencode.ai. Add a network secret (or an allowed domain) for opencode.ai on the cloud environment.";
+  if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
+    return "OpenCode Go's usage limit was reached. Wait for the 5-hour window to reset, or use a model with remaining allowance.";
+  return msg;
+}
