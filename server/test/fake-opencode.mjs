@@ -8,6 +8,7 @@ const msg = fs.readFileSync(0, "utf8");
 const sid = "ses_fake123";
 const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
 if (process.env.FAKE_FAIL === "auth") { emit("error", { error: { name: "APIError", data: { message: "401 Unauthorized: invalid api key" } } }); process.exit(0); }
+if (process.env.FAKE_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_DELAY_MS));
 if (process.env.FAKE_SLEEP) { setTimeout(() => {}, 60000); }
 else {
 emit("step_start", { part: { id: "p0", type: "step-start" } });

@@ -7,7 +7,8 @@ It adds two MCP tools and a skill that tells Claude when to use them:
 | Tool | What it does |
 | --- | --- |
 | `oc_ask` | Sends a self-contained prompt, optionally with attached files, to a model with every tool turned off, and returns the answer with token counts and cost. |
-| `oc_code` | Runs a coding task in a fresh git worktree on a new `oc/...` branch, commits the result, and returns the changed files, a diffstat and the commands to review, merge or discard it. `mode: "plan"` investigates without changing anything. |
+| `oc_code` | Runs a coding task in a fresh git worktree on a new `oc/...` branch, commits the result, and returns the changed files, a diffstat and the commands to review, merge or discard it. In a folder that isn't a git repo it works on a copy and returns a patch to apply. `mode: "plan"` investigates without changing anything. |
+| `oc_result` | Waits for a call that returned `status: "running"`. Calls wait about 45 seconds (`wait_s`), then hand back a `job_id`, because clients cut tool calls off after about a minute and coding runs often take longer. |
 
 ## Requirements
 
@@ -32,7 +33,7 @@ It adds two MCP tools and a skill that tells Claude when to use them:
 
 ## Try it
 
-In a session, ask Claude to use `oc_ask` to reply with the word pong. That needs no repo and costs a fraction of a cent. Then try `oc_code` in a git repo.
+In a session, ask Claude to use `oc_ask` to reply with the word pong. That needs no repo and costs a fraction of a cent. Then try `oc_code`, for example: use oc_code to add a short CONTRIBUTING.md, then show me the diff.
 
 If Claude says the tools aren't available, the plugin's MCP server hasn't started. Claude Code starts plugin servers on demand when a tool search names their prefix, `mcp__plugin_opencode-bridge_opencode__`. The bundled skill tells Claude to do this, and `/mcp` shows whether the server is running.
 
@@ -75,6 +76,8 @@ So a model you delegate to, or a prompt injection in the code it reads, could re
 | `OC_ALLOW_FREE_MODELS=1` | Allow free models everywhere |
 | `OC_BRIDGE_REQUIRE_OPTIN=1` | Require a per-repo opt-in (same as the plugin setting) |
 | `OC_MAX_TASK_MINUTES` | Default time limit for `oc_code`, 1 to 60 (default 15) |
+| `OC_BRIDGE_WAIT_S` | Seconds a call waits before returning a `job_id` (default 45) |
+| `OC_SNAPSHOT_MAX_FILES`, `OC_SNAPSHOT_MAX_MB` | Largest plain folder `oc_code` will copy (default 5000 files, 200 MB) |
 | `OC_MAX_RESULT_CHARS` | Longest text returned to Claude (default 6000) |
 
 ## Development

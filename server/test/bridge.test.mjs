@@ -67,7 +67,7 @@ async function withServer(cwd, extraEnv, fn) {
 test("lists oc_ask and oc_code", async () => {
   await withServer(os.tmpdir(), {}, async ({ rpc }) => {
     const r = await rpc("tools/list", {});
-    assert.deepEqual(r.result.tools.map((t) => t.name).sort(), ["oc_ask", "oc_code"]);
+    assert.deepEqual(r.result.tools.map((t) => t.name).sort(), ["oc_ask", "oc_code", "oc_result"]);
   });
 });
 
@@ -182,5 +182,66 @@ test("timeouts are reported, not hung", async () => {
     const r = await call("oc_ask", { prompt: "hi", timeout_s: 10 });
     assert.equal(r.isError, true);
     assert.match(r.structuredContent.error, /timed out/);
+  });
+});
+
+test("oc_code uses the one repo inside a folder that isn't a repo", async () => {
+  const parent = tmp("ocb-parent-");
+  const repo = makeRepo();
+  const inside = path.join(parent, "app");
+  fs.renameSync(repo, inside);
+  await withServer(parent, {}, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.ok(s.branch.startsWith("oc/"));
+    assert.match(s.warnings.join(" "), /used the one repo inside it/);
+    assert.ok(!fs.existsSync(path.join(inside, "hello.txt")));
+  });
+});
+
+test("oc_code asks for dir when a folder holds several repos", async () => {
+  const parent = tmp("ocb-parent-");
+  fs.renameSync(makeRepo(), path.join(parent, "a"));
+  fs.renameSync(makeRepo(), path.join(parent, "b"));
+  await withServer(parent, {}, async ({ call }) => {
+    const r = await call("oc_code", { task: "add hello" });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /several \(a, b\)\. Pass dir/);
+  });
+});
+
+test("oc_code works on a copy of a plain folder and returns a patch", async () => {
+  const dir = tmp("ocb-plain-");
+  fs.writeFileSync(path.join(dir, "notes.md"), "hi\n");
+  fs.mkdirSync(path.join(dir, "node_modules"));
+  fs.writeFileSync(path.join(dir, "node_modules", "big.js"), "x");
+  await withServer(dir, {}, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.ok(s.branch.startsWith("snapshot/"));
+    assert.deepEqual(s.files_changed, [{ status: "A", path: "hello.txt" }]);
+    assert.match(s.warnings.join(" "), /left out node_modules/);
+    assert.ok(!fs.existsSync(path.join(dir, "hello.txt")), "original folder untouched");
+    assert.ok(!fs.existsSync(path.join(s.worktree, "node_modules")));
+    execFileSync("git", ["apply", s.patch], { cwd: dir });
+    assert.match(fs.readFileSync(path.join(dir, "hello.txt"), "utf8"), /done: add hello/);
+    // A follow-up goes back to the same copy.
+    const again = (await call("oc_code", { task: "again", branch: s.branch })).structuredContent;
+    assert.equal(again.worktree, s.worktree);
+    assert.equal(again.status, "ok");
+  });
+});
+
+test("slow runs return a job id, and oc_result waits for them", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_DELAY_MS: "1500" }, async ({ call }) => {
+    const first = (await call("oc_code", { task: "add hello", wait_s: 0 })).structuredContent;
+    assert.equal(first.status, "running");
+    assert.match(first.job_id, /^job_/);
+    const done = (await call("oc_result", { job_id: first.job_id, wait_s: 20 })).structuredContent;
+    assert.equal(done.status, "ok");
+    assert.equal(done.job_id, first.job_id);
+    const missing = await call("oc_result", { job_id: "job_nope" });
+    assert.equal(missing.isError, true);
   });
 });
