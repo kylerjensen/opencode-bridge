@@ -67,7 +67,7 @@ async function withServer(cwd, extraEnv, fn) {
 test("lists oc_ask and oc_code", async () => {
   await withServer(os.tmpdir(), {}, async ({ rpc }) => {
     const r = await rpc("tools/list", {});
-    assert.deepEqual(r.result.tools.map((t) => t.name).sort(), ["oc_ask", "oc_code", "oc_result"]);
+    assert.deepEqual(r.result.tools.map((t) => t.name).sort(), ["oc_ask", "oc_code", "oc_result", "oc_stats"]);
   });
 });
 
@@ -81,8 +81,12 @@ test("oc_ask sends the prompt verbatim and reports usage", async () => {
   });
 });
 
-test("free models are refused unless allowed", async () => {
+test("free models work by default and can be turned off", async () => {
   await withServer(os.tmpdir(), {}, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", model: "opencode/big-pickle" })).structuredContent;
+    assert.equal(s.status, "ok");
+  });
+  await withServer(os.tmpdir(), { OC_ALLOW_FREE_MODELS: "0" }, async ({ call }) => {
     const r = await call("oc_ask", { prompt: "hi", model: "opencode/big-pickle" });
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /free model/);
@@ -244,4 +248,189 @@ test("slow runs return a job id, and oc_result waits for them", async () => {
     const missing = await call("oc_result", { job_id: "job_nope" });
     assert.equal(missing.isError, true);
   });
+});
+
+test("each run reports its savings and oc_stats adds them up", async () => {
+  const repo = makeRepo();
+  await withServer(repo, {}, async ({ call, env }) => {
+    const a = (await call("oc_ask", { prompt: "secret prompt words" })).structuredContent;
+    assert.equal(a.savings.opencode_cost_usd, 0.00037);
+    assert.equal(typeof a.savings.est_claude_tokens_saved, "number");
+    const c = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.ok(c.diff_chars > 0);
+    const s = (await call("oc_stats", {})).structuredContent;
+    assert.equal(s.scope, "session");
+    assert.equal(s.delegations, 2);
+    assert.deepEqual(s.by_tool, { oc_ask: 1, oc_code: 1 });
+    assert.equal(s.opencode.cost_usd, 0.00074);
+    assert.equal(s.est_claude_work_tokens, 2 * (120 + 54 + 0 + 1));
+    assert.ok(s.est_claude_overhead_tokens >= 300);
+    assert.equal(s.est_claude_tokens_saved, s.est_claude_work_tokens - s.est_claude_overhead_tokens);
+    const log = fs.readFileSync(path.join(env.CLAUDE_PLUGIN_DATA, "usage.jsonl"), "utf8");
+    assert.equal(log.trim().split("\n").length, 2);
+    assert.ok(!log.includes("secret prompt words"), "the log holds numbers, not prompts");
+    assert.ok(!log.includes("add hello"));
+  });
+});
+
+test("oc_stats separates this session from the whole log", async () => {
+  const repo = makeRepo();
+  const data = tmp("ocb-shared-data-");
+  await withServer(repo, { CLAUDE_PLUGIN_DATA: data }, async ({ call }) => {
+    await call("oc_ask", { prompt: "one" });
+  });
+  await withServer(repo, { CLAUDE_PLUGIN_DATA: data }, async ({ call }) => {
+    assert.equal((await call("oc_stats", {})).structuredContent.delegations, 0);
+    assert.equal((await call("oc_stats", { scope: "all" })).structuredContent.delegations, 1);
+  });
+});
+
+test("polls count toward overhead, and tracking can be turned off", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_DELAY_MS: "1200" }, async ({ call }) => {
+    const first = (await call("oc_ask", { prompt: "slow", wait_s: 0 })).structuredContent;
+    await call("oc_result", { job_id: first.job_id, wait_s: 20 });
+    const s = (await call("oc_stats", {})).structuredContent;
+    assert.equal(s.delegations, 1);
+    assert.ok(s.est_claude_overhead_tokens >= 300, "run plus one poll");
+  });
+  await withServer(repo, { OC_BRIDGE_USAGE_LOG: "off" }, async ({ call, env }) => {
+    await call("oc_ask", { prompt: "x" });
+    assert.ok(!fs.existsSync(path.join(env.CLAUDE_PLUGIN_DATA, "usage.jsonl")));
+    assert.equal((await call("oc_stats", {})).structuredContent.delegations, 0);
+  });
+});
+
+const readLog = (file) => fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+
+test("an unavailable model falls back to the tier's next one", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode-go/glm-5.3" }, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.model, "opencode-go/kimi-k2.7-code");
+    assert.deepEqual(s.attempts.map((a) => [a.model, a.outcome]), [
+      ["opencode-go/glm-5.3", "error"],
+      ["opencode-go/kimi-k2.7-code", "ok"],
+    ]);
+  });
+});
+
+test("fallback can be turned off, and account errors never fall back", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode-go/glm-5.3-flash" }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi", fallback: false });
+    assert.equal(r.isError, true);
+    assert.equal(r.structuredContent.attempts.length, 1);
+  });
+  await withServer(repo, { FAKE_FAIL: "auth" }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi" });
+    assert.equal(r.structuredContent.attempts.length, 1);
+  });
+});
+
+test("a stalled model is stopped, its partial edit undone, and the next model runs", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_STALL_MODELS: "opencode-go/glm-5.3", OC_STALL_SECONDS: "1" }, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.attempts[0].outcome, "stalled");
+    assert.deepEqual(s.files_changed.map((f) => f.path), ["hello.txt"], "the stalled model's partial.txt is gone");
+  });
+});
+
+test("effort maps to opencode's variant, and medium leaves the model's default", async () => {
+  const repo = makeRepo();
+  const log = path.join(tmp("ocb-log-"), "calls.jsonl");
+  await withServer(repo, { FAKE_LOG: log }, async ({ call }) => {
+    await call("oc_ask", { prompt: "a", effort: "high" });
+    await call("oc_ask", { prompt: "b", effort: "medium" });
+  });
+  const [a, b] = readLog(log);
+  assert.equal(a.args[a.args.indexOf("--variant") + 1], "high");
+  assert.ok(!b.args.includes("--variant"));
+});
+
+test("the free tier works without a setting, warns in its schema, and a repo can turn it off", async () => {
+  const repo = makeRepo();
+  await withServer(repo, {}, async ({ call, rpc }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.model, "opencode/glm-5.3-flash-free");
+    const tools = (await rpc("tools/list", {})).result.tools;
+    const tierDoc = tools.find((t) => t.name === "oc_code").inputSchema.properties.tier.description;
+    assert.match(tierDoc, /WARNING.*train on prompts.*ask if it's okay/s);
+  });
+  const off = makeRepo();
+  fs.writeFileSync(path.join(off, "notes.md"), "x");
+  fs.writeFileSync(path.join(off, ".opencode-bridge.json"), JSON.stringify({ allow_free_models: false }));
+  await withServer(off, {}, async ({ call }) => {
+    const r = await call("oc_code", { task: "add hello", tier: "free" });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /turned off/);
+  });
+});
+
+test("paid tiers never fall back to free models", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode-go/glm-5.3-flash", OC_FALLBACK_FLASH: "opencode/glm-5.3-flash-free,opencode-go/qwen3.8-flash" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi" })).structuredContent;
+    assert.equal(s.model, "opencode-go/qwen3.8-flash");
+  });
+  // The free tier may fall back to another free model.
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode/glm-5.3-flash-free" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.model, "opencode/deepseek-v4.1-flash-free");
+  });
+});
+
+test("verify runs the check and reports pass or fail", async () => {
+  const repo = makeRepo();
+  await withServer(repo, {}, async ({ call }) => {
+    const ok = (await call("oc_code", { task: "add hello", verify: "grep -q 'must pass' hello.txt && echo all good" })).structuredContent;
+    assert.equal(ok.verify.passed, true, "the check passes and the task told the model about it");
+    assert.match(ok.verify.output_tail, /all good/);
+    const bad = (await call("oc_code", { task: "add hello", verify: "echo nope; exit 3" })).structuredContent;
+    assert.equal(bad.verify.passed, false);
+    assert.equal(bad.verify.exit_code, 3);
+    assert.match(bad.verify.output_tail, /nope/);
+  });
+});
+
+test("oc_result with wait_s 0 reports a running job's progress", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_MID_DELAY_MS: "2500" }, async ({ call }) => {
+    const first = (await call("oc_code", { task: "add hello", wait_s: 0 })).structuredContent;
+    assert.equal(first.status, "running");
+    await new Promise((r) => setTimeout(r, 1000));
+    const p = (await call("oc_result", { job_id: first.job_id, wait_s: 0 })).structuredContent;
+    assert.equal(p.status, "running");
+    assert.equal(p.progress.phase, "running");
+    assert.equal(p.progress.model, "opencode-go/glm-5.3");
+    assert.equal(p.progress.steps, 1);
+    assert.equal(p.progress.latest_message, "Looking at the repo");
+    const done = (await call("oc_result", { job_id: first.job_id, wait_s: 20 })).structuredContent;
+    assert.equal(done.status, "ok");
+  });
+});
+
+test("the delegation hint fires after many reads, a few times at most, and can be turned off", () => {
+  const hook = path.resolve(here, "../../plugins/opencode-bridge/hooks/delegation-hint.mjs");
+  const data = tmp("ocb-hint-");
+  const run = (extra = {}, size = 100) =>
+    execFileSync("node", [hook], {
+      input: JSON.stringify({ session_id: "s1", tool_name: "Read", tool_response: "x".repeat(size) }),
+      env: { ...process.env, CLAUDE_PLUGIN_DATA: data, ...extra },
+    }).toString();
+  const outs = Array.from({ length: 40 }, () => run());
+  const hints = outs.filter(Boolean);
+  assert.equal(outs.slice(0, 7).filter(Boolean).length, 0);
+  assert.match(JSON.parse(outs[7]).hookSpecificOutput.additionalContext, /oc_ask/);
+  assert.equal(hints.length, 3);
+  assert.equal(run({ CLAUDE_PLUGIN_OPTION_DELEGATION_HINTS: "false" }), "");
+  const big = execFileSync("node", [hook], {
+    input: JSON.stringify({ session_id: "s2", tool_name: "Read", tool_response: "x".repeat(70 * 1024) }),
+    env: { ...process.env, CLAUDE_PLUGIN_DATA: data },
+  }).toString();
+  assert.match(JSON.parse(big).hookSpecificOutput.additionalContext, /KB/);
 });

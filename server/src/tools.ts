@@ -5,8 +5,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ensureOpencode, explainError, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
-import { gitRoot, maxTaskMs, checkRepo, resolveModel, PolicyError, type Tier } from "./policy.js";
+import { EventCollector, ensureOpencode, explainError, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
+import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, type Tier } from "./policy.js";
 
 const execFileP = promisify(execFile);
 const MAX_CHARS = () => Number(process.env.OC_MAX_RESULT_CHARS ?? 6000);
@@ -32,10 +32,94 @@ function usage(model: string, r: RunResult): Usage {
 }
 
 function failure(r: RunResult): string | undefined {
+  if (r.stalled) return "The model stopped responding.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
   if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
   return undefined;
+}
+
+// ---------------------------------------------------------------- progress and fallback
+
+export type Effort = "low" | "medium" | "high" | "max";
+
+/** Live state of a running call, for oc_result to report while it waits. */
+export interface Progress {
+  phase: string;
+  model?: string;
+  attempt?: number;
+  collector?: EventCollector;
+  attemptStartedAt?: number;
+}
+
+export interface Attempt {
+  model: string;
+  outcome: "ok" | "error" | "stalled" | "timeout";
+  seconds: number;
+  error?: string;
+}
+
+const STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 120) * 1000;
+
+/** Worth trying another model: the model was slow, overloaded or unavailable, not the request or the account. */
+export function retryable(r: RunResult): boolean {
+  if (r.stalled) return true;
+  if (r.timedOut) return false;
+  const msg = r.errors.join(" ");
+  if (/\b(401|403)\b|unauthori[sz]ed|invalid api key|forbidden|quota|insufficient|balance|billing|limit reached|usage limit/i.test(msg)) {
+    return false;
+  }
+  if (r.errors.length) {
+    return /\b(429|500|502|503|504|529)\b|rate.?limit|overload|unavailable|capacity|timed? ?out|upstream|no endpoints|not (found|supported)|unknown model|model.*(disabled|deprecated)|connection (reset|refused)|ECONN|socket hang up/i.test(msg);
+  }
+  return r.exitCode !== 0;
+}
+
+/** Runs opencode with each model in turn until one works or the failure isn't the model's fault. */
+async function runWithFallback(opts: {
+  models: string[];
+  args: (model: string) => string[];
+  cwd: string;
+  input: string;
+  budgetMs: number;
+  progress?: Progress;
+  /** Undo a failed attempt's partial work before the next model starts. */
+  beforeRetry?: () => Promise<void>;
+}): Promise<{ r: RunResult; model: string; attempts: Attempt[] }> {
+  const bin = await ensureOpencode();
+  const { env } = await prepareConfig();
+  const deadline = Date.now() + opts.budgetMs;
+  const attempts: Attempt[] = [];
+  const total: Tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  let cost = 0;
+  let r: RunResult | undefined;
+  let model = opts.models[0];
+  for (let i = 0; i < opts.models.length; i++) {
+    model = opts.models[i];
+    if (i > 0) await opts.beforeRetry?.();
+    const collector = new EventCollector();
+    if (opts.progress) {
+      Object.assign(opts.progress, { phase: "running", model, attempt: i + 1, collector, attemptStartedAt: Date.now() });
+    }
+    const started = Date.now();
+    const remaining = Math.max(1000, deadline - started);
+    r = await runOpencode({ bin, args: opts.args(model), cwd: opts.cwd, env, input: opts.input, timeoutMs: remaining, collector, stallMs: Math.min(STALL_MS(), remaining) });
+    for (const k of Object.keys(total) as (keyof Tokens)[]) total[k] += r.tokens[k];
+    cost += r.cost;
+    const err = failure(r);
+    attempts.push({
+      model,
+      outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
+      seconds: Math.round((Date.now() - started) / 1000),
+      ...(err ? { error: err } : {}),
+    });
+    if (!err || !retryable(r) || Date.now() >= deadline - 5000) break;
+  }
+  return { r: { ...r!, tokens: total, cost }, model, attempts };
+}
+
+function variantArgs(effort?: Effort): string[] {
+  return effort && effort !== "medium" ? ["--variant", effort] : [];
 }
 
 // ---------------------------------------------------------------- oc_ask
@@ -46,15 +130,18 @@ export interface AskInput {
   model?: string;
   files?: string[];
   timeout_s?: number;
+  effort?: Effort;
+  fallback?: boolean;
 }
 
 export interface AskOutput extends Usage {
   status: "ok" | "error";
   answer: string;
+  attempts: Attempt[];
   error?: string;
 }
 
-export async function ocAsk(input: AskInput, cwd = process.cwd()): Promise<AskOutput> {
+export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Progress): Promise<AskOutput> {
   const files = (input.files ?? []).map((f) => path.resolve(cwd, f));
   // Respect a repo's opt-out (or, in strict mode, its missing opt-in) before its files leave the session.
   const roots = new Set<string>();
@@ -65,20 +152,28 @@ export async function ocAsk(input: AskInput, cwd = process.cwd()): Promise<AskOu
   }
   let repoCfg;
   for (const root of roots) repoCfg = await checkRepo(root);
-  const model = resolveModel({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg });
+  const models = resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback });
 
-  const bin = await ensureOpencode();
-  const { env } = await prepareConfig();
   // Run in an empty directory so no project instructions leak into a plain question.
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "oc-ask-"));
   try {
-    const args = ["run", "--format", "json", "--agent", "ask", "-m", model, "--title", "oc_ask"];
-    for (const f of files) args.push("-f", f);
-    const r = await runOpencode({ bin, args, cwd: scratch, env, input: input.prompt, timeoutMs: (input.timeout_s ?? 180) * 1000 });
+    const { r, model, attempts } = await runWithFallback({
+      models,
+      args: (m) => {
+        const args = ["run", "--format", "json", "--agent", "ask", "-m", m, "--title", "oc_ask", ...variantArgs(input.effort)];
+        for (const f of files) args.push("-f", f);
+        return args;
+      },
+      cwd: scratch,
+      input: input.prompt,
+      budgetMs: (input.timeout_s ?? 180) * 1000,
+      progress,
+    });
     const err = failure(r);
     return {
       status: err ? "error" : "ok",
       answer: clip(r.text),
+      attempts,
       ...(err ? { error: err } : {}),
       ...usage(model, r),
     };
@@ -99,6 +194,19 @@ export interface CodeInput {
   /** Continue on the branch an earlier oc_code call returned. */
   branch?: string;
   session_id?: string;
+  effort?: Effort;
+  fallback?: boolean;
+  /** Command the bridge runs after the edit, such as the test suite, to report pass or fail. */
+  verify?: string;
+  verify_timeout_s?: number;
+}
+
+export interface VerifyResult {
+  command: string;
+  passed: boolean;
+  exit_code: number | null;
+  seconds: number;
+  output_tail: string;
 }
 
 export interface FileChange {
@@ -118,6 +226,10 @@ export interface CodeOutput extends Usage {
   tools_used: Record<string, number>;
   warnings: string[];
   next_steps?: string[];
+  attempts?: Attempt[];
+  verify?: VerifyResult;
+  /** Size of the change for review, used by savings tracking. */
+  diff_chars?: number;
   /** Patch file to apply, when oc_code worked on a copy of a plain folder. */
   patch?: string;
   error?: string;
@@ -198,7 +310,7 @@ async function makeSnapshot(dir: string): Promise<{ snap: string; base: string; 
 
 const COMMITTER = ["-c", "user.name=OpenCode via oc_code", "-c", "user.email=oc-bridge@localhost"];
 
-export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<CodeOutput> {
+export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: Progress): Promise<CodeOutput> {
   const mode = input.mode ?? "edit";
   const warnings: string[] = [];
   let dir = path.resolve(cwd, input.dir ?? ".");
@@ -264,7 +376,8 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
   }
 
   const repoCfg = await checkRepo(snapshotOf ?? root!);
-  const model = resolveModel({ model: input.model, tier: input.tier ?? "code", repo: repoCfg });
+  const models = resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback });
+  const startHead = (await git(workRoot, ["rev-parse", "HEAD"])).trim();
   // Keep the same relative directory inside the worktree.
   const workDir = snapshotOf ? workRoot : path.join(workRoot, path.relative(root!, dir));
 
@@ -279,14 +392,30 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
   };
 
   let r: RunResult;
+  let model: string;
+  let attempts: Attempt[];
+  const task = input.verify
+    ? `${input.task}\n\nWhen you're done, this command must pass: ${input.verify}`
+    : input.task;
   try {
-    const bin = await ensureOpencode();
-    const { env } = await prepareConfig();
-    const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", model];
-    args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`);
-    if (input.session_id) args.push("--session", input.session_id);
-    const timeoutMs = Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg));
-    r = await runOpencode({ bin, args, cwd: workDir, env, input: input.task, timeoutMs });
+    ({ r, model, attempts } = await runWithFallback({
+      models,
+      args: (m) => {
+        const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", m];
+        args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`, ...variantArgs(input.effort));
+        if (input.session_id) args.push("--session", input.session_id);
+        return args;
+      },
+      cwd: workDir,
+      input: task,
+      budgetMs: Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg)),
+      progress,
+      // A slow or failed model may have left half an edit behind: start the next one clean.
+      beforeRetry: async () => {
+        await git(workRoot, ["reset", "-q", "--hard", startHead]);
+        await git(workRoot, ["clean", "-fdq"]);
+      },
+    }));
   } catch (e) {
     await discard();
     throw e;
@@ -303,6 +432,7 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
       files_changed: [],
       diffstat: "",
       tools_used: r.tools,
+      attempts,
       warnings,
       ...(err ? { error: err } : {}),
       ...usage(model, r),
@@ -310,6 +440,7 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
   }
 
   // Commit whatever OpenCode changed, even after a failure, so nothing is lost.
+  if (progress) progress.phase = "committing";
   await git(workRoot, ["add", "-A"]);
   const dirty = (await git(workRoot, ["diff", "--cached", "--name-only"])).trim().length > 0;
   if (dirty) {
@@ -324,7 +455,15 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
       })
     : [];
   const diffstat = clip((await git(workRoot, ["diff", "--stat", range])).trim(), 3000);
+  const diff_chars = files_changed.length ? (await git(workRoot, ["diff", range])).length : 0;
   const status: CodeOutput["status"] = r.timedOut ? "timeout" : err ? "error" : files_changed.length ? "ok" : "no_changes";
+
+  // Run the check here, so Claude gets pass or fail instead of reading the whole change to judge it.
+  let verify: VerifyResult | undefined;
+  if (input.verify && files_changed.length) {
+    if (progress) progress.phase = "verifying";
+    verify = await runVerify(input.verify, workDir, Math.min((input.verify_timeout_s ?? 300) * 1000, maxTaskMs(repoCfg)));
+  }
 
   let next_steps: string[];
   let patch: string | undefined;
@@ -357,10 +496,32 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
     ...(patch ? { patch } : {}),
     files_changed,
     diffstat,
+    diff_chars,
     tools_used: r.tools,
+    attempts,
+    ...(verify ? { verify } : {}),
     warnings,
     next_steps,
     ...(err ? { error: err } : {}),
     ...usage(model, r),
   };
+}
+
+async function runVerify(command: string, cwd: string, timeoutMs: number): Promise<VerifyResult> {
+  const started = Date.now();
+  const tail = (t: string) => t.slice(-1500);
+  try {
+    const { stdout, stderr } = await execFileP("bash", ["-c", command], { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 });
+    return { command, passed: true, exit_code: 0, seconds: Math.round((Date.now() - started) / 1000), output_tail: tail(`${stdout}${stderr}`.trim()) };
+  } catch (e) {
+    const err = e as { code?: number | string; stdout?: string; stderr?: string; killed?: boolean };
+    const out = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim();
+    return {
+      command,
+      passed: false,
+      exit_code: typeof err.code === "number" ? err.code : null,
+      seconds: Math.round((Date.now() - started) / 1000),
+      output_tail: tail(err.killed ? `${out}\n[stopped after ${Math.round(timeoutMs / 1000)}s]` : out),
+    };
+  }
 }

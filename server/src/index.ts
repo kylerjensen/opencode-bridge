@@ -2,22 +2,39 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
-import { ocAsk, ocCode } from "./tools.js";
+import { ocAsk, ocCode, type Progress } from "./tools.js";
 import { PolicyError } from "./policy.js";
 import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
+import { record, runSavings, stats } from "./usage.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.1.3" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
 
 const tier = z
-  .enum(["flash", "code", "pro"])
+  .enum(["free", "flash", "code", "pro"])
   .optional()
-  .describe("Model tier: flash (cheapest, bulk reading), code (default for coding), pro (harder reasoning)");
+  .describe(
+    "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). " +
+      "WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. " +
+      "Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. " +
+      "Never pick free for an employer's or client's code unless the user says so.",
+  );
+
+const effort = z
+  .enum(["low", "medium", "high", "max"])
+  .optional()
+  .describe("Reasoning effort; default the model's own. Lower is faster and cheaper");
+
+const fallback = z
+  .boolean()
+  .optional()
+  .describe("Retry with the tier's next model if one is slow or unavailable (default true)");
 
 function asResult(output: object) {
   const failed = "status" in output && (output.status === "error" || output.status === "timeout");
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(output, null, 2) }],
+    // Compact JSON: every character here is Claude input.
+    content: [{ type: "text" as const, text: JSON.stringify(output) }],
     structuredContent: output as Record<string, unknown>,
     ...(failed ? { isError: true } : {}),
   };
@@ -37,8 +54,26 @@ const wait_s = z
   .describe("Seconds to wait before returning status 'running' with a job_id (default 45, under the client's tool timeout)");
 
 /** Run a tool call as a job and wait for it a while, so slow runs never hit the client's timeout. */
-async function respond(kind: string, run: () => Promise<object>, wait?: number) {
-  const job = startJob(kind, run);
+async function respond(kind: "oc_ask" | "oc_code", args: object, run: (progress: Progress) => Promise<object>, wait?: number) {
+  const brief_chars = JSON.stringify(args).length;
+  const job: Job = startJob(kind, async (progress) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const out = (await run(progress)) as any;
+    const event = {
+      type: "run" as const,
+      tool: kind,
+      job_id: job.id,
+      status: String(out.status),
+      model: String(out.model),
+      tokens: out.tokens,
+      cost_usd: Number(out.cost_usd ?? 0),
+      brief_chars,
+      result_chars: JSON.stringify(out).length,
+      review_chars: Number(out.diff_chars ?? 0),
+    };
+    await record(event);
+    return { ...out, savings: runSavings(event) };
+  });
   return (await waitFor(job, waitSeconds(wait))) ? finished(job) : asResult(runningResult(job));
 }
 
@@ -58,14 +93,16 @@ server.registerTool(
     inputSchema: z.object({
       prompt: z.string().min(1).describe("The full question or instruction, self-contained"),
       tier,
-      model: z.string().optional().describe("Exact provider/model id; overrides tier"),
+      model: z.string().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       files: z.array(z.string()).optional().describe("Paths of files to attach, relative to the working directory"),
       timeout_s: z.number().int().min(10).max(900).optional().describe("Default 180"),
+      effort,
+      fallback,
       wait_s,
     }),
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
-  async ({ wait_s, ...args }) => respond("oc_ask", () => ocAsk(args), wait_s),
+  async ({ wait_s, ...args }) => respond("oc_ask", args, (p) => ocAsk(args, undefined, p), wait_s),
 );
 
 server.registerTool(
@@ -79,7 +116,8 @@ server.registerTool(
       "Runs often take minutes: a call returns status 'running' with a job_id after wait_s, and oc_result waits for the rest. " +
       "mode 'edit' makes and commits changes and returns the branch, changed files and a diffstat; review with git diff before merging. " +
       "mode 'plan' only investigates and returns a plan. " +
-      "Write the task like a ticket: goal, files involved, constraints, how to verify (test command). " +
+      "Write the task like a ticket: goal, files involved, constraints. Pass the test command as verify: the bridge runs it and reports pass or fail, so you needn't read the whole diff. " +
+      "If a model is slow or unavailable it retries with the tier's next model. " +
       "The worktree starts from HEAD, so commit first if the task depends on uncommitted work. " +
       "Refused in a repo whose .opencode-bridge.json sets enabled:false.",
     inputSchema: z.object({
@@ -87,15 +125,19 @@ server.registerTool(
       dir: z.string().optional().describe("Absolute path of the repo or folder to work in (recommended); default this server's working directory, or the one repo inside it"),
       mode: z.enum(["edit", "plan"]).optional().describe("edit (default) or plan"),
       tier,
-      model: z.string().optional().describe("Exact provider/model id; overrides tier"),
+      model: z.string().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       timeout_s: z.number().int().min(30).max(3600).optional().describe("Capped by max_task_minutes (default 15 min)"),
       branch: z.string().optional().describe("Continue on a branch an earlier oc_code call returned"),
       session_id: z.string().optional().describe("Continue the OpenCode session an earlier call returned"),
+      verify: z.string().optional().describe("Shell command to run after the edit, such as the tests; the result reports pass or fail and the output's tail"),
+      verify_timeout_s: z.number().int().min(10).max(3600).optional().describe("Default 300"),
+      effort,
+      fallback,
       wait_s,
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  async ({ wait_s, ...args }) => respond("oc_code", () => ocCode(args), wait_s),
+  async ({ wait_s, ...args }) => respond("oc_code", args, (p) => ocCode(args, undefined, p), wait_s),
 );
 
 server.registerTool(
@@ -104,7 +146,8 @@ server.registerTool(
     title: "Wait for a running OpenCode job",
     description:
       "Wait for an oc_code or oc_ask call that returned status 'running', and get its result. " +
-      "Returns status 'running' again if it is still going after wait_s; call again with the same job_id.",
+      "Returns status 'running' with its progress if it is still going after wait_s; call again with the same job_id. " +
+      "Pass wait_s 0 to check progress without waiting.",
     inputSchema: z.object({
       job_id: z.string().min(1).describe("The job_id a running oc_code or oc_ask call returned"),
       wait_s,
@@ -118,8 +161,26 @@ server.registerTool(
         `No job ${job_id}. It finished over an hour ago or the server restarted; an oc_code run's work is still on its branch or snapshot.`,
       ));
     }
-    return (await waitFor(job, waitSeconds(wait_s))) ? finished(job) : asResult(runningResult(job));
+    const out = (await waitFor(job, waitSeconds(wait_s))) ? finished(job) : asResult(runningResult(job));
+    await record({ type: "poll", job_id, result_chars: out.content[0].text.length });
+    return out;
   },
+);
+
+server.registerTool(
+  "oc_stats",
+  {
+    title: "Show OpenCode Bridge savings",
+    description:
+      "Totals for delegations so far: what they cost on OpenCode, and an estimate of the Claude tokens they saved after the cost of handing off. " +
+      "scope 'session' covers this Claude Code session, 'all' everything in this machine's log.",
+    inputSchema: z.object({
+      scope: z.enum(["session", "all"]).optional().describe("Default 'session'"),
+      since_days: z.number().positive().optional().describe("Only count the last this many days"),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  async ({ scope, since_days }) => asResult(await stats(scope ?? "session", since_days)),
 );
 
 async function main() {

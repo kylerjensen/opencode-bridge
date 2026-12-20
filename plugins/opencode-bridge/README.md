@@ -2,13 +2,14 @@
 
 A Claude Code plugin that lets Claude hand questions and coding tasks to cheaper models through [OpenCode](https://opencode.ai), such as the models in an OpenCode Go plan. Claude keeps the judgment work: planning, reviewing and merging. The bulk reading and boilerplate go to a model that costs a fraction as much.
 
-It adds two MCP tools and a skill that tells Claude when to use them:
+It adds four MCP tools, a skill that tells Claude when to use them, and a hook that reminds Claude to delegate after it has read a lot itself:
 
 | Tool | What it does |
 | --- | --- |
 | `oc_ask` | Sends a self-contained prompt, optionally with attached files, to a model with every tool turned off, and returns the answer with token counts and cost. |
 | `oc_code` | Runs a coding task in a fresh git worktree on a new `oc/...` branch, commits the result, and returns the changed files, a diffstat and the commands to review, merge or discard it. In a folder that isn't a git repo it works on a copy and returns a patch to apply. `mode: "plan"` investigates without changing anything. |
-| `oc_result` | Waits for a call that returned `status: "running"`. Calls wait about 45 seconds (`wait_s`), then hand back a `job_id`, because clients cut tool calls off after about a minute and coding runs often take longer. |
+| `oc_stats` | Totals for this session or the whole log: OpenCode cost, OpenCode tokens, and an estimate of the Claude tokens saved after the cost of handing off. |
+| `oc_result` | Waits for a call that returned `status: "running"`, or with `wait_s: 0` reports its progress (phase, model, steps, tokens so far and its latest message). Calls wait about 45 seconds, then hand back a `job_id`, because clients cut tool calls off after about a minute and coding runs often take longer. |
 
 ## Requirements
 
@@ -29,7 +30,7 @@ It adds two MCP tools and a skill that tells Claude when to use them:
    { "enabled": false }
    ```
 
-   If you'd rather allow only repos you choose, turn on the plugin's **Require a per-repo opt-in** setting (`require_repo_optin`). Then a repo needs `{ "enabled": true }` in that file. The same file can also set `tiers` (the model for `flash`, `code` or `pro`), `allow_free_models` (default `false`) and `max_task_minutes` (default 15).
+   If you'd rather allow only repos you choose, turn on the plugin's **Require a per-repo opt-in** setting (`require_repo_optin`). Then a repo needs `{ "enabled": true }` in that file. The same file can also set `tiers` (the model for `flash`, `code` or `pro`), `allow_free_models` (`false` turns free models off for that repo) and `max_task_minutes` (default 15).
 
 ## Try it
 
@@ -41,11 +42,43 @@ If Claude says the tools aren't available, the plugin's MCP server hasn't starte
 
 | Tier | Default model | Used for |
 | --- | --- | --- |
+| `free` | `opencode/glm-5.3-flash-free` | No cost at all. Claude asks you once per session, then prefers it |
 | `flash` | `opencode-go/glm-5.3-flash` | `oc_ask` by default: summaries, bulk reading |
 | `code` | `opencode-go/glm-5.3` | `oc_code` by default |
 | `pro` | `opencode-go/kimi-k3.1-pro` | Harder reasoning |
 
-Override them per repo with `tiers`, or for everything with `OC_MODEL_FLASH`, `OC_MODEL_CODE` and `OC_MODEL_PRO`. Free Zen models (`opencode/*`, `*-free`, `*contributor*`) are refused by default, because some keep or train on prompts.
+Override them per repo with `tiers`, or for everything with `OC_MODEL_FREE`, `OC_MODEL_FLASH`, `OC_MODEL_CODE` and `OC_MODEL_PRO`.
+
+Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which makes them the biggest saving here. Some keep or train on prompts and code, so the tool's description tells Claude to say so and ask you before the first free call in a session. Once you agree, Claude uses `free` first for anything it can handle. It never picks free for an employer's or client's code unless you say so. To turn free models off for a repo, set `"allow_free_models": false` in its `.opencode-bridge.json`; to turn them off everywhere, set `OC_ALLOW_FREE_MODELS=0`.
+
+**Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It maps to opencode's `--variant`, and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
+
+**Fallback.** If a model returns an overload or availability error, or sends nothing for two minutes (`OC_STALL_SECONDS`), the bridge stops it and tries the tier's next model, undoing any half-finished edit first. Account errors such as a bad key or a used-up plan don't fall back. Every try is listed in `attempts`, and tokens and cost add up across them. The default fallbacks:
+
+| Tier | Then tries |
+| --- | --- |
+| `free` | `opencode/deepseek-v4.1-flash-free`, `opencode/mimo-v2.6-flash-free`, then the paid `opencode-go/glm-5.3-flash` |
+| `flash` | `opencode-go/deepseek-v4.1-flash`, `opencode-go/qwen3.8-flash` |
+| `code` | `opencode-go/kimi-k2.7-code`, `opencode-go/deepseek-v4-pro` |
+| `pro` | `opencode-go/deepseek-v4-pro`, `opencode-go/qwen4-max` |
+
+Set your own with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn it off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`. A paid tier never falls back to a free model, since you agreed to free models only when asked.
+
+**Verify.** `oc_code` takes `verify`, a shell command such as `npm test`. The bridge tells the model the command must pass, runs it in the worktree afterward, and returns `verify.passed`, the exit code and the output's tail. Claude can then judge the result without reading the whole diff.
+
+## Delegation hints
+
+A `PostToolUse` hook counts the files Claude reads and searches it runs in a session. After about 8 of them or 150 KB, or one file over 60 KB, it adds a one-line note that `oc_ask` or `oc_code` in plan mode could do the bulk reading more cheaply. It sends at most 3 notes a session and stores only counters. Turn it off with the plugin's **Delegation hints** setting (`delegation_hints`), or tune it with `OC_HINT_READS`, `OC_HINT_KB`, `OC_HINT_BIG_FILE_KB` and `OC_HINT_MAX`.
+
+## Savings tracking
+
+Each `oc_ask` and `oc_code` result includes `savings`, and `oc_stats` adds them up. The numbers are estimates:
+
+- **Work:** OpenCode's input, output and reasoning tokens, plus a tenth of its cached input. That's roughly what Claude would have spent doing the task itself.
+- **Overhead:** what the hand-off cost Claude. That's about 150 tokens per tool call, plus the brief, the results and the diff to review, at 4 characters per token.
+- **Saved:** work minus overhead. It leaves out Claude redoing failed work or running tests on the result, so treat it as an upper bound.
+
+The log records numbers only: tool, model, status, tokens, cost and sizes, never prompts, code or file names. It lives in the plugin's data folder, which a cloud session doesn't keep after it ends, so there `oc_stats` covers the current session. Your OpenCode dashboard keeps the cost side for good.
 
 ## Security of your API key
 
@@ -76,6 +109,7 @@ So a model you delegate to, or a prompt injection in the code it reads, could re
 | `OC_ALLOW_FREE_MODELS=1` | Allow free models everywhere |
 | `OC_BRIDGE_REQUIRE_OPTIN=1` | Require a per-repo opt-in (same as the plugin setting) |
 | `OC_MAX_TASK_MINUTES` | Default time limit for `oc_code`, 1 to 60 (default 15) |
+| `OC_BRIDGE_USAGE_LOG` | Where savings tracking writes its log (default `usage.jsonl` in the plugin's data folder), or `off` |
 | `OC_BRIDGE_WAIT_S` | Seconds a call waits before returning a `job_id` (default 45) |
 | `OC_SNAPSHOT_MAX_FILES`, `OC_SNAPSHOT_MAX_MB` | Largest plain folder `oc_code` will copy (default 5000 files, 200 MB) |
 | `OC_MAX_RESULT_CHARS` | Longest text returned to Claude (default 6000) |

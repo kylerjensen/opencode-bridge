@@ -1,0 +1,17 @@
+{
+  "description": "Hints to delegate bulk reading to OpenCode after Claude reads a lot itself",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Read|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/delegation-hint.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

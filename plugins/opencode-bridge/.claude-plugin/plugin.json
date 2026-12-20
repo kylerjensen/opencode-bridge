@@ -1,7 +1,7 @@
 {
   "name": "opencode-bridge",
   "displayName": "OpenCode Bridge",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Lets Claude hand questions and coding tasks to cheaper OpenCode models (OpenCode Go or Zen), to save Claude usage.",
   "author": {
     "name": "kylerjensen",
@@ -38,6 +38,13 @@
       "description": "Off by default. When on, Claude can delegate a repo's code only if the repo has .opencode-bridge.json with {\"enabled\": true}. Useful if you work on code you aren't allowed to send to third-party models.",
       "required": false,
       "default": false
+    },
+    "delegation_hints": {
+      "type": "boolean",
+      "title": "Delegation hints",
+      "description": "On by default. After Claude reads a lot of files itself in a session, a short hint reminds it that OpenCode can do bulk reading more cheaply.",
+      "required": false,
+      "default": true
     }
   }
 }
