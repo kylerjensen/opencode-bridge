@@ -33,6 +33,8 @@ export interface RunResult {
   tools: Record<string, number>;
   errors: string[];
   timedOut: boolean;
+  /** The run was stopped because no event arrived within stallMs. */
+  stalled: boolean;
   exitCode: number | null;
   stderrTail: string;
 }
@@ -55,6 +57,9 @@ export class EventCollector {
   cost = 0;
   tools: Record<string, number> = {};
   errors: string[] = [];
+  /** Model steps started so far, and the last tool used: for progress reports while a run is going. */
+  steps = 0;
+  lastTool?: string;
 
   handle(line: string): void {
     const trimmed = line.trim();
@@ -75,9 +80,13 @@ export class EventCollector {
         this.parts.set(id, (this.parts.get(id) ?? "") + (typeof part.text === "string" ? part.text : ""));
         break;
       }
+      case "step_start":
+        this.steps++;
+        break;
       case "tool_use": {
         const name = typeof part.tool === "string" ? part.tool : "unknown";
         this.tools[name] = (this.tools[name] ?? 0) + 1;
+        this.lastTool = name;
         break;
       }
       case "step_finish": {
@@ -226,13 +235,19 @@ export interface RunOptions {
   timeoutMs: number;
   /** Prompt text, sent on stdin. opencode quotes multi-word positional arguments, stdin it keeps verbatim. */
   input?: string;
+  /** Pass one in to watch the run's events as they arrive. */
+  collector?: EventCollector;
+  /** Stop the run if opencode sends no event for this long: a slow or stuck model. */
+  stallMs?: number;
 }
 
 export function runOpencode(opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve) => {
-    const collector = new EventCollector();
+    const collector = opts.collector ?? new EventCollector();
     let stderr = "";
     let timedOut = false;
+    let stalled = false;
+    let lastEvent = Date.now();
     let settled = false;
     // opencode picks its project directory from --dir, else PWD, so set both: the worktree,
     // never the directory Claude Code happened to start in.
@@ -244,23 +259,38 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     child.stdin.on("error", () => {});
     child.stdin.end(opts.input ?? "");
     const rl = createInterface({ input: child.stdout });
-    rl.on("line", (line) => collector.handle(line));
+    rl.on("line", (line) => {
+      lastEvent = Date.now();
+      collector.handle(line);
+    });
+    const stop = () => {
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+    };
+    const watchdog = opts.stallMs
+      ? setInterval(() => {
+          if (Date.now() - lastEvent > opts.stallMs!) {
+            stalled = true;
+            stop();
+          }
+        }, Math.min(1000, opts.stallMs))
+      : undefined;
     child.stderr.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-4000);
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5000).unref();
+      stop();
     }, opts.timeoutMs);
     const finish = (exitCode: number | null, spawnError?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (watchdog) clearInterval(watchdog);
       if (spawnError) collector.errors.push(`could not start opencode: ${spawnError.message}`);
       const texts = collector.texts;
       resolve({
-        ok: !timedOut && collector.errors.length === 0 && exitCode === 0,
+        ok: !timedOut && !stalled && collector.errors.length === 0 && exitCode === 0,
         text: texts.join("\n\n"),
         finalText: texts.at(-1) ?? "",
         sessionID: collector.sessionID,
@@ -268,7 +298,8 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
         cost: collector.cost,
         tools: collector.tools,
         errors: collector.errors,
-        timedOut,
+        timedOut: timedOut && !stalled,
+        stalled,
         exitCode,
         stderrTail: stderr.trim().slice(-1500),
       });

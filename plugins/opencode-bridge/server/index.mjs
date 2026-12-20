@@ -286,10 +286,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path5) {
+  if (!path5)
     return obj;
-  return path4.reduce((acc, key) => acc?.[key], obj);
+  return path5.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -629,11 +629,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path5, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path5);
     return iss;
   });
 }
@@ -1091,16 +1091,16 @@ function flattenError(error2, mapper = (issue2) => issue2.message) {
 }
 function formatError(error2, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error3, path4 = []) => {
+  const processError = (error3, path5 = []) => {
     for (const issue2 of error3.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path4, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path4, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
       } else {
-        const fullpath = [...path4, ...issue2.path];
+        const fullpath = [...path5, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -5411,8 +5411,8 @@ function rewriteKeyNames(ctx) {
       bySchema.set(entry.schema, entry);
   }
   const rewrites = /* @__PURE__ */ new Map();
-  for (const record2 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record2);
+  for (const record3 of pendingRecords.get(ctx) ?? []) {
+    const seen = ctx.seen.get(record3);
     const names = (seen?.def ?? seen?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
@@ -11063,11 +11063,11 @@ function stampResultType(method, result) {
   throw new ProtocolError(ProtocolErrorCode.InternalError, `Handler for ${method} returned resultType '${String(provided)}', but results of ${method} only support 'complete' on protocol revision 2026-07-28`);
 }
 function fillCacheFields(method, result) {
-  const fallback = cacheHintFallbackOf(result);
-  if (result["resultType"] !== "complete" || !isCacheableResultMethod(method)) return fallback === void 0 ? result : stripCacheHintFallback(result);
+  const fallback2 = cacheHintFallbackOf(result);
+  if (result["resultType"] !== "complete" || !isCacheableResultMethod(method)) return fallback2 === void 0 ? result : stripCacheHintFallback(result);
   const provided = result;
-  const ttlMs = isValidCacheTtlMs(provided["ttlMs"]) ? provided["ttlMs"] : resolveTtlMs(fallback);
-  const cacheScope = isValidCacheScope(provided["cacheScope"]) ? provided["cacheScope"] : resolveCacheScope(fallback);
+  const ttlMs = isValidCacheTtlMs(provided["ttlMs"]) ? provided["ttlMs"] : resolveTtlMs(fallback2);
+  const cacheScope = isValidCacheScope(provided["cacheScope"]) ? provided["cacheScope"] : resolveCacheScope(fallback2);
   const filled = {
     ...provided,
     ttlMs,
@@ -11096,11 +11096,11 @@ function stampServerInfoMeta(result, serverInfo) {
     }
   };
 }
-function resolveTtlMs(fallback) {
-  return fallback !== void 0 && isValidCacheTtlMs(fallback.ttlMs) ? fallback.ttlMs : DEFAULT_CACHE_TTL_MS;
+function resolveTtlMs(fallback2) {
+  return fallback2 !== void 0 && isValidCacheTtlMs(fallback2.ttlMs) ? fallback2.ttlMs : DEFAULT_CACHE_TTL_MS;
 }
-function resolveCacheScope(fallback) {
-  return fallback !== void 0 && isValidCacheScope(fallback.cacheScope) ? fallback.cacheScope : DEFAULT_CACHE_SCOPE;
+function resolveCacheScope(fallback2) {
+  return fallback2 !== void 0 && isValidCacheScope(fallback2.cacheScope) ? fallback2.cacheScope : DEFAULT_CACHE_SCOPE;
 }
 function stripCacheHintFallback(result) {
   const copy = { ...result };
@@ -11265,9 +11265,9 @@ var rev2026Codec = {
     });
     const parsed = buildSchemas2026().RequestMetaEnvelopeSchema.safeParse(meta2);
     if (!parsed.success) for (const issue2 of parsed.error.issues) {
-      const path4 = issue2.path.map(String);
-      const key = path4.length > 0 ? path4.join(".") : "_meta";
-      if (path4.length === 1 && issues.some((existing) => existing.key === key && existing.problem === "missing")) continue;
+      const path5 = issue2.path.map(String);
+      const key = path5.length > 0 ? path5.join(".") : "_meta";
+      if (path5.length === 1 && issues.some((existing) => existing.key === key && existing.problem === "missing")) continue;
       issues.push({
         key,
         problem: issue2.message
@@ -11494,17 +11494,17 @@ function scanXMcpHeaderDeclarations(inputSchema) {
   const declarations = [];
   const seenLower = /* @__PURE__ */ new Map();
   let numberFault;
-  const visit = (node2, path4, reachable) => {
+  const visit = (node2, path5, reachable) => {
     if (node2 === null || typeof node2 !== "object") return void 0;
     const schema = node2;
     if (X_MCP_HEADER_KEY in schema) {
-      if (!reachable || path4.length === 0) return `${pathName(path4)}: x-mcp-header is only permitted on properties statically reachable via a chain of 'properties' keys (not under items, additionalProperties, oneOf/anyOf/allOf/not, if/then/else, or $ref)`;
+      if (!reachable || path5.length === 0) return `${pathName(path5)}: x-mcp-header is only permitted on properties statically reachable via a chain of 'properties' keys (not under items, additionalProperties, oneOf/anyOf/allOf/not, if/then/else, or $ref)`;
       const raw = schema[X_MCP_HEADER_KEY];
-      if (typeof raw !== "string" || raw.length === 0) return `${pathName(path4)}: x-mcp-header MUST be a non-empty string`;
-      if (!RFC9110_TOKEN.test(raw)) return `${pathName(path4)}: x-mcp-header '${raw}' is not a valid RFC 9110 token (no spaces, control characters or HTTP delimiters)`;
+      if (typeof raw !== "string" || raw.length === 0) return `${pathName(path5)}: x-mcp-header MUST be a non-empty string`;
+      if (!RFC9110_TOKEN.test(raw)) return `${pathName(path5)}: x-mcp-header '${raw}' is not a valid RFC 9110 token (no spaces, control characters or HTTP delimiters)`;
       const type = typeof schema.type === "string" ? schema.type : void 0;
       if (type === void 0 || !PERMITTED_X_MCP_HEADER_TYPES.has(type)) {
-        const fault$1 = `${pathName(path4)}: x-mcp-header is only permitted on primitive-typed properties (string, integer, boolean); got ${type ?? "<none>"}`;
+        const fault$1 = `${pathName(path5)}: x-mcp-header is only permitted on primitive-typed properties (string, integer, boolean); got ${type ?? "<none>"}`;
         if (type !== "number") return fault$1;
         numberFault ??= fault$1;
       }
@@ -11513,14 +11513,14 @@ function scanXMcpHeaderDeclarations(inputSchema) {
       if (prior !== void 0) return `x-mcp-header '${raw}' is not case-insensitively unique (also declared as '${prior}')`;
       seenLower.set(lower, raw);
       declarations.push({
-        path: path4,
+        path: path5,
         headerName: raw,
         type
       });
     }
     const properties = schema.properties;
     if (properties !== null && typeof properties === "object") for (const [key, child] of Object.entries(properties)) {
-      const fault$1 = visit(child, [...path4, key], reachable);
+      const fault$1 = visit(child, [...path5, key], reachable);
       if (fault$1 !== void 0) return fault$1;
     }
     for (const k of NON_REACHABLE_SUBSCHEMA_KEYWORDS) {
@@ -11528,7 +11528,7 @@ function scanXMcpHeaderDeclarations(inputSchema) {
       if (sub === void 0) continue;
       const branches = Array.isArray(sub) ? sub : sub !== null && typeof sub === "object" && OBJECT_VALUED_SUBSCHEMA_KEYWORDS.has(k) ? Object.values(sub) : [sub];
       for (const branch of branches) {
-        const fault$1 = visit(branch, [...path4, `<${k}>`], false);
+        const fault$1 = visit(branch, [...path5, `<${k}>`], false);
         if (fault$1 !== void 0) return fault$1;
       }
     }
@@ -11573,8 +11573,8 @@ var OBJECT_VALUED_SUBSCHEMA_KEYWORDS = /* @__PURE__ */ new Set([
   "$defs",
   "definitions"
 ]);
-function pathName(path4) {
-  return path4.length === 0 ? "<root>" : path4.join(".");
+function pathName(path5) {
+  return path5.length === 0 ? "<root>" : path5.join(".");
 }
 var HEADER_MISMATCH_ERROR_CODE = -32020;
 var LADDER_ERROR_HTTP_STATUS = {
@@ -12152,10 +12152,10 @@ var Protocol = class {
     }
     if (isSpecNotificationMethod(notification.method) && !codec.hasNotificationMethod(notification.method)) return;
     const handler = this._notificationHandlers.get(notification.method);
-    const fallback = this.fallbackNotificationHandler;
-    if (handler === void 0 && fallback === void 0) return;
+    const fallback2 = this.fallbackNotificationHandler;
+    if (handler === void 0 && fallback2 === void 0) return;
     const scope = this._startInbound(rawNotification, this._notificationHandlers.has(notification.method) || isSpecNotificationMethod(notification.method), extra);
-    runInScope(scope, () => Promise.resolve().then(() => handler === void 0 ? fallback(notification) : handler(notification, codec))).then(() => scope?.end({ type: "delivered" }), (error2) => {
+    runInScope(scope, () => Promise.resolve().then(() => handler === void 0 ? fallback2(notification) : handler(notification, codec))).then(() => scope?.end({ type: "delivered" }), (error2) => {
       scope?.end({
         type: "failed",
         error: error2
@@ -16522,8 +16522,8 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     for (let i = 0; i < str.length; i++) if (str[i] === token) ind++;
     return ind;
   }
-  function removeDotSegments(path4) {
-    let input = path4;
+  function removeDotSegments(path5) {
+    let input = path5;
     const output = [];
     let nextSlash = -1;
     let len = 0;
@@ -16590,9 +16590,9 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     }
     return output.join("");
   }
-  function removeDotSegmentsRelative(path4) {
-    if (path4 === "" || path4[0] === "/") return removeDotSegments(path4);
-    const segments = path4.split("/");
+  function removeDotSegmentsRelative(path5) {
+    if (path5 === "" || path5[0] === "/") return removeDotSegments(path5);
+    const segments = path5.split("/");
     const last = segments.length - 1;
     const output = [];
     let trailingDirectory = false;
@@ -16880,8 +16880,8 @@ var require_schemes = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     }
     if (wsComponent.resourceName) {
       const queryIndex = wsComponent.resourceName.indexOf("?");
-      const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-      wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
+      const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+      wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
       wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
       wsComponent.resourceName = void 0;
     }
@@ -21004,11 +21004,11 @@ var require_dist = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     if (!f) throw new Error(`Unknown format "${name}"`);
     return f;
   };
-  function addFormats2(ajv, list, fs4, exportName) {
+  function addFormats2(ajv, list, fs5, exportName) {
     var _a3;
     var _b;
     (_a3 = (_b = ajv.opts.code).formats) !== null && _a3 !== void 0 || (_b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`);
-    for (const f of list) ajv.addFormat(f, fs4[f]);
+    for (const f of list) ajv.addFormat(f, fs5[f]);
   }
   module.exports = exports = formatsPlugin;
   Object.defineProperty(exports, "__esModule", { value: true });
@@ -22717,6 +22717,9 @@ var EventCollector = class {
   cost = 0;
   tools = {};
   errors = [];
+  /** Model steps started so far, and the last tool used: for progress reports while a run is going. */
+  steps = 0;
+  lastTool;
   handle(line) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) return;
@@ -22735,9 +22738,13 @@ var EventCollector = class {
         this.parts.set(id, (this.parts.get(id) ?? "") + (typeof part.text === "string" ? part.text : ""));
         break;
       }
+      case "step_start":
+        this.steps++;
+        break;
       case "tool_use": {
         const name = typeof part.tool === "string" ? part.tool : "unknown";
         this.tools[name] = (this.tools[name] ?? 0) + 1;
+        this.lastTool = name;
         break;
       }
       case "step_finish": {
@@ -22869,9 +22876,11 @@ async function prepareConfig() {
 }
 function runOpencode(opts) {
   return new Promise((resolve) => {
-    const collector = new EventCollector();
+    const collector = opts.collector ?? new EventCollector();
     let stderr = "";
     let timedOut = false;
+    let stalled = false;
+    let lastEvent = Date.now();
     let settled = false;
     const child = spawn(opts.bin, [...opts.args, "--dir", opts.cwd], {
       cwd: opts.cwd,
@@ -22882,23 +22891,36 @@ function runOpencode(opts) {
     });
     child.stdin.end(opts.input ?? "");
     const rl = createInterface({ input: child.stdout });
-    rl.on("line", (line) => collector.handle(line));
+    rl.on("line", (line) => {
+      lastEvent = Date.now();
+      collector.handle(line);
+    });
+    const stop = () => {
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 5e3).unref();
+    };
+    const watchdog = opts.stallMs ? setInterval(() => {
+      if (Date.now() - lastEvent > opts.stallMs) {
+        stalled = true;
+        stop();
+      }
+    }, Math.min(1e3, opts.stallMs)) : void 0;
     child.stderr.on("data", (chunk) => {
       stderr = (stderr + chunk.toString()).slice(-4e3);
     });
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5e3).unref();
+      stop();
     }, opts.timeoutMs);
     const finish = (exitCode, spawnError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (watchdog) clearInterval(watchdog);
       if (spawnError) collector.errors.push(`could not start opencode: ${spawnError.message}`);
       const texts = collector.texts;
       resolve({
-        ok: !timedOut && collector.errors.length === 0 && exitCode === 0,
+        ok: !timedOut && !stalled && collector.errors.length === 0 && exitCode === 0,
         text: texts.join("\n\n"),
         finalText: texts.at(-1) ?? "",
         sessionID: collector.sessionID,
@@ -22906,7 +22928,8 @@ function runOpencode(opts) {
         cost: collector.cost,
         tools: collector.tools,
         errors: collector.errors,
-        timedOut,
+        timedOut: timedOut && !stalled,
+        stalled,
         exitCode,
         stderrTail: stderr.trim().slice(-1500)
       });
@@ -22933,6 +22956,7 @@ import path2 from "node:path";
 var execFileP2 = promisify2(execFile2);
 var CONFIG_FILE = ".opencode-bridge.json";
 var DEFAULT_TIERS = {
+  free: "opencode/glm-5.3-flash-free",
   flash: "opencode-go/glm-5.3-flash",
   code: "opencode-go/glm-5.3",
   pro: "opencode-go/kimi-k3.1-pro"
@@ -22971,14 +22995,32 @@ async function checkRepo(root) {
 function isFreeModel(model) {
   return model.startsWith("opencode/") || /-free$/.test(model) || /contributor/.test(model);
 }
+var DEFAULT_FALLBACKS = {
+  free: ["opencode/deepseek-v4.1-flash-free"],
+  flash: ["opencode-go/deepseek-v4.1-flash", "opencode-go/qwen3.8-flash"],
+  code: ["opencode-go/kimi-k2.7-code", "opencode-go/deepseek-v4-pro"],
+  pro: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen4-max"]
+};
+function freeAllowed(repo) {
+  return repo?.allow_free_models ?? ["1", "true"].includes(String(process.env.OC_ALLOW_FREE_MODELS ?? "").toLowerCase());
+}
+function resolveModels(opts) {
+  const tier2 = opts.tier ?? "code";
+  const first = resolveModel(opts);
+  if (opts.fallback === false || process.env.OC_FALLBACK === "off") return [first];
+  const env = process.env[`OC_FALLBACK_${tier2.toUpperCase()}`];
+  const list = opts.repo?.fallbacks?.[tier2] ?? (env !== void 0 ? env.split(",").map((m) => m.trim()).filter(Boolean) : DEFAULT_FALLBACKS[tier2]);
+  const defaultFirst = opts.repo?.tiers?.[tier2] ?? process.env[`OC_MODEL_${tier2.toUpperCase()}`] ?? DEFAULT_TIERS[tier2];
+  const chain = [first, ...first !== defaultFirst ? [defaultFirst] : [], ...list];
+  return [...new Set(chain)].filter((m, i) => i === 0 || !isFreeModel(m) || freeAllowed(opts.repo));
+}
 function resolveModel(opts) {
   const tier2 = opts.tier ?? "code";
   const envTier = process.env[`OC_MODEL_${tier2.toUpperCase()}`];
   const model = opts.model ?? opts.repo?.tiers?.[tier2] ?? envTier ?? DEFAULT_TIERS[tier2];
-  const allowFree = opts.repo?.allow_free_models === true || process.env.OC_ALLOW_FREE_MODELS === "1";
-  if (isFreeModel(model) && !allowFree) {
+  if (isFreeModel(model) && !freeAllowed(opts.repo)) {
     throw new PolicyError(
-      `${model} is a free model, and free models may keep or train on prompts. Use a Go model, or set "allow_free_models": true in ${CONFIG_FILE} (the user decides this).`
+      `${model} is a free model, and free models may keep or train on prompts. Use a Go tier, or turn on the plugin's "allow_free_models" setting (the user decides this; a repo can also set it in ${CONFIG_FILE}).`
     );
   }
   return model;
@@ -23003,12 +23045,61 @@ function usage(model, r) {
   return { model, session_id: r.sessionID, tokens: r.tokens, cost_usd: Number(r.cost.toFixed(6)) };
 }
 function failure2(r) {
+  if (r.stalled) return "The model stopped responding.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
   if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
   return void 0;
 }
-async function ocAsk(input, cwd = process.cwd()) {
+var STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 120) * 1e3;
+function retryable(r) {
+  if (r.stalled) return true;
+  if (r.timedOut) return false;
+  const msg = r.errors.join(" ");
+  if (/\b(401|403)\b|unauthori[sz]ed|invalid api key|forbidden|quota|insufficient|balance|billing|limit reached|usage limit/i.test(msg)) {
+    return false;
+  }
+  if (r.errors.length) {
+    return /\b(429|500|502|503|504|529)\b|rate.?limit|overload|unavailable|capacity|timed? ?out|upstream|no endpoints|not (found|supported)|unknown model|model.*(disabled|deprecated)|connection (reset|refused)|ECONN|socket hang up/i.test(msg);
+  }
+  return r.exitCode !== 0;
+}
+async function runWithFallback(opts) {
+  const bin = await ensureOpencode();
+  const { env } = await prepareConfig();
+  const deadline = Date.now() + opts.budgetMs;
+  const attempts = [];
+  const total = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  let cost = 0;
+  let r;
+  let model = opts.models[0];
+  for (let i = 0; i < opts.models.length; i++) {
+    model = opts.models[i];
+    if (i > 0) await opts.beforeRetry?.();
+    const collector = new EventCollector();
+    if (opts.progress) {
+      Object.assign(opts.progress, { phase: "running", model, attempt: i + 1, collector, attemptStartedAt: Date.now() });
+    }
+    const started = Date.now();
+    const remaining = Math.max(1e3, deadline - started);
+    r = await runOpencode({ bin, args: opts.args(model), cwd: opts.cwd, env, input: opts.input, timeoutMs: remaining, collector, stallMs: Math.min(STALL_MS(), remaining) });
+    for (const k of Object.keys(total)) total[k] += r.tokens[k];
+    cost += r.cost;
+    const err = failure2(r);
+    attempts.push({
+      model,
+      outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
+      seconds: Math.round((Date.now() - started) / 1e3),
+      ...err ? { error: err } : {}
+    });
+    if (!err || !retryable(r) || Date.now() >= deadline - 5e3) break;
+  }
+  return { r: { ...r, tokens: total, cost }, model, attempts };
+}
+function variantArgs(effort2) {
+  return effort2 && effort2 !== "medium" ? ["--variant", effort2] : [];
+}
+async function ocAsk(input, cwd = process.cwd(), progress) {
   const files = (input.files ?? []).map((f) => path3.resolve(cwd, f));
   const roots = /* @__PURE__ */ new Set();
   for (const f of files) {
@@ -23018,18 +23109,26 @@ async function ocAsk(input, cwd = process.cwd()) {
   }
   let repoCfg;
   for (const root of roots) repoCfg = await checkRepo(root);
-  const model = resolveModel({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg });
-  const bin = await ensureOpencode();
-  const { env } = await prepareConfig();
+  const models = resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback });
   const scratch = await fs3.mkdtemp(path3.join(os2.tmpdir(), "oc-ask-"));
   try {
-    const args = ["run", "--format", "json", "--agent", "ask", "-m", model, "--title", "oc_ask"];
-    for (const f of files) args.push("-f", f);
-    const r = await runOpencode({ bin, args, cwd: scratch, env, input: input.prompt, timeoutMs: (input.timeout_s ?? 180) * 1e3 });
+    const { r, model, attempts } = await runWithFallback({
+      models,
+      args: (m) => {
+        const args = ["run", "--format", "json", "--agent", "ask", "-m", m, "--title", "oc_ask", ...variantArgs(input.effort)];
+        for (const f of files) args.push("-f", f);
+        return args;
+      },
+      cwd: scratch,
+      input: input.prompt,
+      budgetMs: (input.timeout_s ?? 180) * 1e3,
+      progress
+    });
     const err = failure2(r);
     return {
       status: err ? "error" : "ok",
       answer: clip(r.text),
+      attempts,
       ...err ? { error: err } : {},
       ...usage(model, r)
     };
@@ -23124,7 +23223,7 @@ async function makeSnapshot(dir) {
   return { snap, base: (await git(snap, ["rev-parse", "HEAD"])).trim(), skipped: [...skipped] };
 }
 var COMMITTER = ["-c", "user.name=OpenCode via oc_code", "-c", "user.email=oc-bridge@localhost"];
-async function ocCode(input, cwd = process.cwd()) {
+async function ocCode(input, cwd = process.cwd(), progress) {
   const mode = input.mode ?? "edit";
   const warnings = [];
   let dir = path3.resolve(cwd, input.dir ?? ".");
@@ -23183,7 +23282,8 @@ async function ocCode(input, cwd = process.cwd()) {
     created = true;
   }
   const repoCfg = await checkRepo(snapshotOf ?? root);
-  const model = resolveModel({ model: input.model, tier: input.tier ?? "code", repo: repoCfg });
+  const models = resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback });
+  const startHead = (await git(workRoot, ["rev-parse", "HEAD"])).trim();
   const workDir = snapshotOf ? workRoot : path3.join(workRoot, path3.relative(root, dir));
   const discard = async () => {
     if (!created) return;
@@ -23197,14 +23297,30 @@ async function ocCode(input, cwd = process.cwd()) {
     }
   };
   let r;
+  let model;
+  let attempts;
+  const task = input.verify ? `${input.task}
+
+When you're done, this command must pass: ${input.verify}` : input.task;
   try {
-    const bin = await ensureOpencode();
-    const { env } = await prepareConfig();
-    const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", model];
-    args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`);
-    if (input.session_id) args.push("--session", input.session_id);
-    const timeoutMs = Math.min((input.timeout_s ?? Infinity) * 1e3, maxTaskMs(repoCfg));
-    r = await runOpencode({ bin, args, cwd: workDir, env, input: input.task, timeoutMs });
+    ({ r, model, attempts } = await runWithFallback({
+      models,
+      args: (m) => {
+        const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", m];
+        args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`, ...variantArgs(input.effort));
+        if (input.session_id) args.push("--session", input.session_id);
+        return args;
+      },
+      cwd: workDir,
+      input: task,
+      budgetMs: Math.min((input.timeout_s ?? Infinity) * 1e3, maxTaskMs(repoCfg)),
+      progress,
+      // A slow or failed model may have left half an edit behind: start the next one clean.
+      beforeRetry: async () => {
+        await git(workRoot, ["reset", "-q", "--hard", startHead]);
+        await git(workRoot, ["clean", "-fdq"]);
+      }
+    }));
   } catch (e) {
     await discard();
     throw e;
@@ -23219,11 +23335,13 @@ async function ocCode(input, cwd = process.cwd()) {
       files_changed: [],
       diffstat: "",
       tools_used: r.tools,
+      attempts,
       warnings,
       ...err ? { error: err } : {},
       ...usage(model, r)
     };
   }
+  if (progress) progress.phase = "committing";
   await git(workRoot, ["add", "-A"]);
   const dirty = (await git(workRoot, ["diff", "--cached", "--name-only"])).trim().length > 0;
   if (dirty) {
@@ -23236,7 +23354,13 @@ async function ocCode(input, cwd = process.cwd()) {
     return { status: status2, path: rest.join(" -> ") };
   }) : [];
   const diffstat = clip((await git(workRoot, ["diff", "--stat", range])).trim(), 3e3);
+  const diff_chars = files_changed.length ? (await git(workRoot, ["diff", range])).length : 0;
   const status = r.timedOut ? "timeout" : err ? "error" : files_changed.length ? "ok" : "no_changes";
+  let verify;
+  if (input.verify && files_changed.length) {
+    if (progress) progress.phase = "verifying";
+    verify = await runVerify(input.verify, workDir, Math.min((input.verify_timeout_s ?? 300) * 1e3, maxTaskMs(repoCfg)));
+  }
   let next_steps;
   let patch;
   if (snapshotOf) {
@@ -23267,25 +23391,145 @@ async function ocCode(input, cwd = process.cwd()) {
     ...patch ? { patch } : {},
     files_changed,
     diffstat,
+    diff_chars,
     tools_used: r.tools,
+    attempts,
+    ...verify ? { verify } : {},
     warnings,
     next_steps,
     ...err ? { error: err } : {},
     ...usage(model, r)
   };
 }
+async function runVerify(command, cwd, timeoutMs) {
+  const started = Date.now();
+  const tail = (t) => t.slice(-1500);
+  try {
+    const { stdout, stderr } = await execFileP3("bash", ["-c", command], { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024 });
+    return { command, passed: true, exit_code: 0, seconds: Math.round((Date.now() - started) / 1e3), output_tail: tail(`${stdout}${stderr}`.trim()) };
+  } catch (e) {
+    const err = e;
+    const out = `${err.stdout ?? ""}${err.stderr ?? ""}`.trim();
+    return {
+      command,
+      passed: false,
+      exit_code: typeof err.code === "number" ? err.code : null,
+      seconds: Math.round((Date.now() - started) / 1e3),
+      output_tail: tail(err.killed ? `${out}
+[stopped after ${Math.round(timeoutMs / 1e3)}s]` : out)
+    };
+  }
+}
+
+// src/usage.ts
+import fs4 from "node:fs/promises";
+import path4 from "node:path";
+import { randomBytes as randomBytes2 } from "node:crypto";
+var SESSION = `srv_${Date.now().toString(36)}${randomBytes2(3).toString("hex")}`;
+var CHARS_PER_TOKEN = 4;
+var CALL_OVERHEAD_TOKENS = 150;
+var CACHE_READ_WEIGHT = 0.1;
+function logPath() {
+  return process.env.OC_BRIDGE_USAGE_LOG || path4.join(dataDir(), "usage.jsonl");
+}
+var off = () => process.env.OC_BRIDGE_USAGE_LOG === "off";
+async function record2(event) {
+  if (off()) return;
+  const line = JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), session: SESSION, ...event }) + "\n";
+  try {
+    await fs4.mkdir(path4.dirname(logPath()), { recursive: true });
+    await fs4.appendFile(logPath(), line);
+  } catch {
+  }
+}
+function workTokens(t) {
+  return t.input + t.output + t.reasoning + Math.round(t.cacheRead * CACHE_READ_WEIGHT);
+}
+var charsToTokens = (c) => Math.round(c / CHARS_PER_TOKEN);
+function overheadTokens(e) {
+  const chars = e.type === "run" ? e.brief_chars + e.result_chars + e.review_chars : e.result_chars;
+  return CALL_OVERHEAD_TOKENS + charsToTokens(chars);
+}
+function runSavings(e) {
+  const work = workTokens(e.tokens);
+  const overhead = overheadTokens({ ...e, ts: "", session: "" });
+  return { opencode_cost_usd: e.cost_usd, est_claude_tokens_saved: work - overhead };
+}
+async function stats(scope, sinceDays) {
+  let text = "";
+  if (!off()) try {
+    text = await fs4.readFile(logPath(), "utf8");
+  } catch {
+  }
+  const cutoff = sinceDays ? Date.now() - sinceDays * 864e5 : void 0;
+  const events = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line);
+      if (scope === "session" && e.session !== SESSION) continue;
+      if (cutoff && Date.parse(e.ts) < cutoff) continue;
+      events.push(e);
+    } catch {
+    }
+  }
+  const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  const by_tool = {};
+  const by_model = {};
+  let cost = 0;
+  let work = 0;
+  let overhead = 0;
+  let runs = 0;
+  let failed = 0;
+  let first;
+  for (const e of events) {
+    first ??= e.ts;
+    overhead += overheadTokens(e);
+    if (e.type !== "run") continue;
+    runs++;
+    if (e.status === "error" || e.status === "timeout") failed++;
+    by_tool[e.tool] = (by_tool[e.tool] ?? 0) + 1;
+    const m = by_model[e.model] ??= { calls: 0, cost_usd: 0 };
+    m.calls++;
+    m.cost_usd = Number((m.cost_usd + e.cost_usd).toFixed(6));
+    cost += e.cost_usd;
+    work += workTokens(e.tokens);
+    for (const k of Object.keys(tokens)) tokens[k] += e.tokens[k] ?? 0;
+  }
+  return {
+    scope,
+    ...first ? { since: first } : {},
+    delegations: runs,
+    by_tool,
+    by_model,
+    failed,
+    opencode: { cost_usd: Number(cost.toFixed(6)), tokens },
+    est_claude_work_tokens: work,
+    est_claude_overhead_tokens: overhead,
+    est_claude_tokens_saved: work - overhead,
+    log: logPath(),
+    method: "Estimates. Work = OpenCode's input + output + reasoning tokens, plus a tenth of its cached input: roughly what Claude would have spent doing the task itself. Overhead = Claude's cost of the hand-off: about 150 tokens per tool call, plus the brief, the results and the diff to review at 4 characters per token. Saved = work minus overhead. It doesn't count Claude redoing failed work or running tests on the result, so treat it as an upper bound."
+  };
+}
 
 // src/jobs.ts
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes3 } from "node:crypto";
 var jobs = /* @__PURE__ */ new Map();
 var KEEP_MS = 60 * 60 * 1e3;
 function waitSeconds(requested) {
-  const fallback = Number(process.env.OC_BRIDGE_WAIT_S ?? 45);
-  return Math.max(0, Math.min(requested ?? fallback, 300));
+  const fallback2 = Number(process.env.OC_BRIDGE_WAIT_S ?? 45);
+  return Math.max(0, Math.min(requested ?? fallback2, 300));
 }
 function startJob(kind, run) {
-  const job = { id: `job_${randomBytes2(6).toString("hex")}`, kind, startedAt: Date.now(), done: false, promise: Promise.resolve() };
-  job.promise = run().then(
+  const job = {
+    id: `job_${randomBytes3(6).toString("hex")}`,
+    kind,
+    startedAt: Date.now(),
+    done: false,
+    promise: Promise.resolve(),
+    progress: { phase: "starting" }
+  };
+  job.promise = run(job.progress).then(
     (r) => {
       job.result = r;
     },
@@ -23312,6 +23556,23 @@ async function waitFor(job, seconds) {
   clearTimeout(timer);
   return job.done;
 }
+function progressReport(job) {
+  const p = job.progress;
+  const c = p.collector;
+  const last = c?.texts.at(-1)?.trim();
+  return {
+    phase: p.phase,
+    ...p.model ? { model: p.model, attempt: p.attempt } : {},
+    ...c ? {
+      steps: c.steps,
+      tool_calls: Object.values(c.tools).reduce((a, b) => a + b, 0),
+      ...c.lastTool ? { last_tool: c.lastTool } : {},
+      tokens_so_far: c.tokens.input + c.tokens.output + c.tokens.reasoning,
+      cost_usd_so_far: Number(c.cost.toFixed(6)),
+      ...last ? { latest_message: last.length > 300 ? `\u2026${last.slice(-300)}` : last } : {}
+    } : {}
+  };
+}
 function runningResult(job) {
   const elapsed = Math.round((Date.now() - job.startedAt) / 1e3);
   return {
@@ -23319,17 +23580,21 @@ function runningResult(job) {
     job_id: job.id,
     kind: job.kind,
     elapsed_s: elapsed,
-    next_steps: [`Still working after ${elapsed}s. Call oc_result with job_id "${job.id}" to wait for the result.`]
+    progress: progressReport(job),
+    next_steps: [`Still working after ${elapsed}s. Call oc_result with job_id "${job.id}" to wait, or with wait_s 0 to check progress.`]
   };
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.1.3" });
-var tier = _enum(["flash", "code", "pro"]).optional().describe("Model tier: flash (cheapest, bulk reading), code (default for coding), pro (harder reasoning)");
+var server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
+var tier = _enum(["free", "flash", "code", "pro"]).optional().describe("Model tier: free (no cost, needs the allow_free_models setting), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning)");
+var effort = _enum(["low", "medium", "high", "max"]).optional().describe("Reasoning effort; default the model's own. Lower is faster and cheaper");
+var fallback = boolean2().optional().describe("Retry with the tier's next model if one is slow or unavailable (default true)");
 function asResult(output) {
   const failed = "status" in output && (output.status === "error" || output.status === "timeout");
   return {
-    content: [{ type: "text", text: JSON.stringify(output, null, 2) }],
+    // Compact JSON: every character here is Claude input.
+    content: [{ type: "text", text: JSON.stringify(output) }],
     structuredContent: output,
     ...failed ? { isError: true } : {}
   };
@@ -23339,8 +23604,25 @@ function asError(err) {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 var wait_s = number2().int().min(0).max(300).optional().describe("Seconds to wait before returning status 'running' with a job_id (default 45, under the client's tool timeout)");
-async function respond(kind, run, wait) {
-  const job = startJob(kind, run);
+async function respond(kind, args, run, wait) {
+  const brief_chars = JSON.stringify(args).length;
+  const job = startJob(kind, async (progress) => {
+    const out = await run(progress);
+    const event = {
+      type: "run",
+      tool: kind,
+      job_id: job.id,
+      status: String(out.status),
+      model: String(out.model),
+      tokens: out.tokens,
+      cost_usd: Number(out.cost_usd ?? 0),
+      brief_chars,
+      result_chars: JSON.stringify(out).length,
+      review_chars: Number(out.diff_chars ?? 0)
+    };
+    await record2(event);
+    return { ...out, savings: runSavings(event) };
+  });
   return await waitFor(job, waitSeconds(wait)) ? finished(job) : asResult(runningResult(job));
 }
 function finished(job) {
@@ -23357,17 +23639,19 @@ server.registerTool(
       model: string2().optional().describe("Exact provider/model id; overrides tier"),
       files: array(string2()).optional().describe("Paths of files to attach, relative to the working directory"),
       timeout_s: number2().int().min(10).max(900).optional().describe("Default 180"),
+      effort,
+      fallback,
       wait_s
     }),
     annotations: { readOnlyHint: true, openWorldHint: true }
   },
-  async ({ wait_s: wait_s2, ...args }) => respond("oc_ask", () => ocAsk(args), wait_s2)
+  async ({ wait_s: wait_s2, ...args }) => respond("oc_ask", args, (p) => ocAsk(args, void 0, p), wait_s2)
 );
 server.registerTool(
   "oc_code",
   {
     title: "Delegate a coding task to OpenCode",
-    description: "Run a coding task with a cheap OpenCode model in a fresh git worktree on a new branch, never in the user's checkout. Pass dir as an absolute path to the repo you are working in, since this server's working directory may differ from yours. In a folder that isn't a git repo it works on a copy and returns a patch to apply. Runs often take minutes: a call returns status 'running' with a job_id after wait_s, and oc_result waits for the rest. mode 'edit' makes and commits changes and returns the branch, changed files and a diffstat; review with git diff before merging. mode 'plan' only investigates and returns a plan. Write the task like a ticket: goal, files involved, constraints, how to verify (test command). The worktree starts from HEAD, so commit first if the task depends on uncommitted work. Refused in a repo whose .opencode-bridge.json sets enabled:false.",
+    description: "Run a coding task with a cheap OpenCode model in a fresh git worktree on a new branch, never in the user's checkout. Pass dir as an absolute path to the repo you are working in, since this server's working directory may differ from yours. In a folder that isn't a git repo it works on a copy and returns a patch to apply. Runs often take minutes: a call returns status 'running' with a job_id after wait_s, and oc_result waits for the rest. mode 'edit' makes and commits changes and returns the branch, changed files and a diffstat; review with git diff before merging. mode 'plan' only investigates and returns a plan. Write the task like a ticket: goal, files involved, constraints. Pass the test command as verify: the bridge runs it and reports pass or fail, so you needn't read the whole diff. If a model is slow or unavailable it retries with the tier's next model. The worktree starts from HEAD, so commit first if the task depends on uncommitted work. Refused in a repo whose .opencode-bridge.json sets enabled:false.",
     inputSchema: object({
       task: string2().min(1).describe("Self-contained task description with acceptance criteria"),
       dir: string2().optional().describe("Absolute path of the repo or folder to work in (recommended); default this server's working directory, or the one repo inside it"),
@@ -23377,17 +23661,21 @@ server.registerTool(
       timeout_s: number2().int().min(30).max(3600).optional().describe("Capped by max_task_minutes (default 15 min)"),
       branch: string2().optional().describe("Continue on a branch an earlier oc_code call returned"),
       session_id: string2().optional().describe("Continue the OpenCode session an earlier call returned"),
+      verify: string2().optional().describe("Shell command to run after the edit, such as the tests; the result reports pass or fail and the output's tail"),
+      verify_timeout_s: number2().int().min(10).max(3600).optional().describe("Default 300"),
+      effort,
+      fallback,
       wait_s
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true }
   },
-  async ({ wait_s: wait_s2, ...args }) => respond("oc_code", () => ocCode(args), wait_s2)
+  async ({ wait_s: wait_s2, ...args }) => respond("oc_code", args, (p) => ocCode(args, void 0, p), wait_s2)
 );
 server.registerTool(
   "oc_result",
   {
     title: "Wait for a running OpenCode job",
-    description: "Wait for an oc_code or oc_ask call that returned status 'running', and get its result. Returns status 'running' again if it is still going after wait_s; call again with the same job_id.",
+    description: "Wait for an oc_code or oc_ask call that returned status 'running', and get its result. Returns status 'running' with its progress if it is still going after wait_s; call again with the same job_id. Pass wait_s 0 to check progress without waiting.",
     inputSchema: object({
       job_id: string2().min(1).describe("The job_id a running oc_code or oc_ask call returned"),
       wait_s
@@ -23401,8 +23689,23 @@ server.registerTool(
         `No job ${job_id}. It finished over an hour ago or the server restarted; an oc_code run's work is still on its branch or snapshot.`
       ));
     }
-    return await waitFor(job, waitSeconds(wait_s2)) ? finished(job) : asResult(runningResult(job));
+    const out = await waitFor(job, waitSeconds(wait_s2)) ? finished(job) : asResult(runningResult(job));
+    await record2({ type: "poll", job_id, result_chars: out.content[0].text.length });
+    return out;
   }
+);
+server.registerTool(
+  "oc_stats",
+  {
+    title: "Show OpenCode Bridge savings",
+    description: "Totals for delegations so far: what they cost on OpenCode, and an estimate of the Claude tokens they saved after the cost of handing off. scope 'session' covers this Claude Code session, 'all' everything in this machine's log.",
+    inputSchema: object({
+      scope: _enum(["session", "all"]).optional().describe("Default 'session'"),
+      since_days: number2().positive().optional().describe("Only count the last this many days")
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false }
+  },
+  async ({ scope, since_days }) => asResult(await stats(scope ?? "session", since_days))
 );
 async function main() {
   await server.connect(new StdioServerTransport());

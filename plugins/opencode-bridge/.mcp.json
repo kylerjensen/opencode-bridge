@@ -7,7 +7,8 @@
       ],
       "env": {
         "OC_BRIDGE_API_KEY": "${user_config.opencode_api_key}",
-        "OC_BRIDGE_REQUIRE_OPTIN": "${user_config.require_repo_optin}"
+        "OC_BRIDGE_REQUIRE_OPTIN": "${user_config.require_repo_optin}",
+        "OC_ALLOW_FREE_MODELS": "${user_config.allow_free_models}"
       }
     }
   }

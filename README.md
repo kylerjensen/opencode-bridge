@@ -6,7 +6,10 @@ It adds two MCP tools and a skill that tells Claude when to use them:
 
 - **`oc_ask`** sends a self-contained prompt, optionally with files, to a model with no tools and returns the answer, token counts and cost.
 - **`oc_code`** runs a coding task in a fresh git worktree on a new `oc/...` branch and returns the changed files and a diffstat for Claude to review before merging. In a folder that isn't a git repo it works on a copy and returns a patch. A `plan` mode investigates without changing anything.
-- **`oc_result`** waits for a long run. Calls hand back a `job_id` after about 45 seconds, so a coding run never hits the client's tool timeout.
+- **`oc_stats`** shows what delegating cost on OpenCode and estimates the Claude tokens it saved.
+- **`oc_result`** waits for a long run or reports its progress. Calls hand back a `job_id` after about 45 seconds, so a coding run never hits the client's tool timeout.
+
+It also picks a reasoning effort per call, falls back to another model when one is slow or unavailable, runs your tests after an edit so Claude reads less, offers a free tier you can turn on, and hints Claude to delegate after it reads a lot itself.
 
 ## Install
 
@@ -40,7 +43,7 @@ The bundled `index.mjs` is committed so the plugin installs without a build step
 
 ## Status
 
-Early, at version 0.1.3. `oc_ask` has been tested end to end in a Claude Code cloud session with an OpenCode Go plan. `oc_code` passes its integration tests against a stand-in opencode. Its first live run hit the client's 60-second tool timeout, which 0.1.3 works around with `oc_result`; a full live run is still to come.
+Early, at version 0.2.0. `oc_ask` has been tested end to end in a Claude Code cloud session with an OpenCode Go plan. `oc_code` has run live since 0.1.3. Fallback, verify, effort, progress and the hint hook pass their integration tests against a stand-in opencode, but haven't had live runs yet.
 
 ## License
 

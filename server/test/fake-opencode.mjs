@@ -4,14 +4,27 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), cfg: process.env.OPENCODE_CONFIG, key: process.env.OC_BRIDGE_EFFECTIVE_KEY ?? null }) + "\n");
 const agent = args[args.indexOf("--agent") + 1];
+const model = args[args.indexOf("-m") + 1];
+const listed = (v) => (v ?? "").split(",").includes(model);
 const msg = fs.readFileSync(0, "utf8");
 const sid = "ses_fake123";
 const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
+if (listed(process.env.FAKE_STALL_MODELS)) {
+  if (agent === "build") fs.writeFileSync("partial.txt", "half done\n");
+  setTimeout(() => {}, 60000);
+} else if (listed(process.env.FAKE_FAIL_MODELS)) {
+  emit("error", { error: { name: "APIError", data: { message: "503 Service Unavailable: model overloaded" } } });
+  process.exit(0);
+} else {
 if (process.env.FAKE_FAIL === "auth") { emit("error", { error: { name: "APIError", data: { message: "401 Unauthorized: invalid api key" } } }); process.exit(0); }
 if (process.env.FAKE_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_DELAY_MS));
 if (process.env.FAKE_SLEEP) { setTimeout(() => {}, 60000); }
 else {
 emit("step_start", { part: { id: "p0", type: "step-start" } });
+if (process.env.FAKE_MID_DELAY_MS) {
+  emit("text", { part: { id: "t0", type: "text", text: "Looking at the repo" } });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_MID_DELAY_MS));
+}
 if (agent === "build") {
   emit("tool_use", { part: { tool: "write", state: { status: "completed" } } });
   fs.writeFileSync("hello.txt", `done: ${msg}\n`);
@@ -25,4 +38,5 @@ if (agent === "build") {
   emit("text", { part: { id: "t1", type: "text", text: msg } });
 }
 emit("step_finish", { part: { id: "p1", type: "step-finish", reason: "stop", cost: 0.00037, tokens: { input: 120, output: 54, reasoning: 0, cache: { read: 10, write: 0 } } } });
+}
 }
