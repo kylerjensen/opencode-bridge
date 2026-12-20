@@ -9,7 +9,7 @@ It adds two MCP tools and a skill that tells Claude when to use them:
 - **`oc_stats`** shows what delegating cost on OpenCode and estimates the Claude tokens it saved.
 - **`oc_result`** waits for a long run or reports its progress. Calls hand back a `job_id` after about 45 seconds, so a coding run never hits the client's tool timeout.
 
-It also picks a reasoning effort per call, falls back to another model when one is slow or unavailable, runs your tests after an edit so Claude reads less, offers a free tier you can turn on, and hints Claude to delegate after it reads a lot itself.
+It also picks a reasoning effort per call, falls back to another model when one is slow or unavailable, runs your tests after an edit so Claude reads less, offers a free tier that Claude prefers once you agree to it, and hints Claude to delegate after it reads a lot itself.
 
 ## Install
 

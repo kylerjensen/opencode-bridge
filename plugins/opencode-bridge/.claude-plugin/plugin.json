@@ -39,13 +39,6 @@
       "required": false,
       "default": false
     },
-    "allow_free_models": {
-      "type": "boolean",
-      "title": "Allow free models",
-      "description": "Off by default. Free OpenCode Zen models cost nothing but may keep or train on prompts and code, so don't turn this on for code you aren't allowed to share. When on, Claude can use the free tier.",
-      "required": false,
-      "default": false
-    },
     "delegation_hints": {
       "type": "boolean",
       "title": "Delegation hints",

@@ -72,20 +72,22 @@ export function isFreeModel(model: string): boolean {
 
 /** Models to fall back to, in order, when a tier's model is slow or unavailable. */
 const DEFAULT_FALLBACKS: Record<Tier, string[]> = {
-  free: ["opencode/deepseek-v4.1-flash-free"],
+  free: ["opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free", "opencode-go/glm-5.3-flash"],
   flash: ["opencode-go/deepseek-v4.1-flash", "opencode-go/qwen3.8-flash"],
   code: ["opencode-go/kimi-k2.7-code", "opencode-go/deepseek-v4-pro"],
   pro: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen4-max"],
 };
 
+/** Free models are allowed unless a repo or OC_ALLOW_FREE_MODELS=0 turns them off. Claude asks the user first. */
 function freeAllowed(repo?: RepoConfig): boolean {
-  return repo?.allow_free_models ?? ["1", "true"].includes(String(process.env.OC_ALLOW_FREE_MODELS ?? "").toLowerCase());
+  if (repo?.allow_free_models !== undefined) return repo.allow_free_models;
+  return !["0", "false", "off"].includes(String(process.env.OC_ALLOW_FREE_MODELS ?? "").toLowerCase());
 }
 
 /**
  * The model to try first, then the ones to fall back to. An explicit model or the tier's model
  * goes first; fallbacks come from the repo's config, OC_FALLBACK_<TIER>, or the defaults.
- * Free models are left out of the fallbacks unless the user allows them.
+ * A paid first model never falls back to a free one, because the user agreed to free models only when asked.
  */
 export function resolveModels(opts: { model?: string; tier?: Tier; repo?: RepoConfig; fallback?: boolean }): string[] {
   const tier = opts.tier ?? "code";
@@ -95,7 +97,7 @@ export function resolveModels(opts: { model?: string; tier?: Tier; repo?: RepoCo
   const list = opts.repo?.fallbacks?.[tier] ?? (env !== undefined ? env.split(",").map((m) => m.trim()).filter(Boolean) : DEFAULT_FALLBACKS[tier]);
   const defaultFirst = opts.repo?.tiers?.[tier] ?? process.env[`OC_MODEL_${tier.toUpperCase()}`] ?? DEFAULT_TIERS[tier];
   const chain = [first, ...(first !== defaultFirst ? [defaultFirst] : []), ...list];
-  return [...new Set(chain)].filter((m, i) => i === 0 || !isFreeModel(m) || freeAllowed(opts.repo));
+  return [...new Set(chain)].filter((m, i) => i === 0 || !isFreeModel(m) || isFreeModel(first));
 }
 
 export function resolveModel(opts: { model?: string; tier?: Tier; repo?: RepoConfig }): string {
@@ -105,7 +107,7 @@ export function resolveModel(opts: { model?: string; tier?: Tier; repo?: RepoCon
   if (isFreeModel(model) && !freeAllowed(opts.repo)) {
     throw new PolicyError(
       `${model} is a free model, and free models may keep or train on prompts. ` +
-        `Use a Go tier, or turn on the plugin's "allow_free_models" setting (the user decides this; a repo can also set it in ${CONFIG_FILE}).`,
+        `Free models are turned off here by ${CONFIG_FILE} ("allow_free_models": false) or OC_ALLOW_FREE_MODELS. Use a paid tier.`,
     );
   }
   return model;

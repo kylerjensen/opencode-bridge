@@ -30,7 +30,7 @@ It adds four MCP tools, a skill that tells Claude when to use them, and a hook t
    { "enabled": false }
    ```
 
-   If you'd rather allow only repos you choose, turn on the plugin's **Require a per-repo opt-in** setting (`require_repo_optin`). Then a repo needs `{ "enabled": true }` in that file. The same file can also set `tiers` (the model for `flash`, `code` or `pro`), `allow_free_models` (default `false`) and `max_task_minutes` (default 15).
+   If you'd rather allow only repos you choose, turn on the plugin's **Require a per-repo opt-in** setting (`require_repo_optin`). Then a repo needs `{ "enabled": true }` in that file. The same file can also set `tiers` (the model for `flash`, `code` or `pro`), `allow_free_models` (`false` turns free models off for that repo) and `max_task_minutes` (default 15).
 
 ## Try it
 
@@ -42,14 +42,14 @@ If Claude says the tools aren't available, the plugin's MCP server hasn't starte
 
 | Tier | Default model | Used for |
 | --- | --- | --- |
-| `free` | `opencode/glm-5.3-flash-free` | No cost, off by default (see the `allow_free_models` setting) |
+| `free` | `opencode/glm-5.3-flash-free` | No cost at all. Claude asks you once per session, then prefers it |
 | `flash` | `opencode-go/glm-5.3-flash` | `oc_ask` by default: summaries, bulk reading |
 | `code` | `opencode-go/glm-5.3` | `oc_code` by default |
 | `pro` | `opencode-go/kimi-k3.1-pro` | Harder reasoning |
 
 Override them per repo with `tiers`, or for everything with `OC_MODEL_FREE`, `OC_MODEL_FLASH`, `OC_MODEL_CODE` and `OC_MODEL_PRO`.
 
-Free Zen models (`opencode/*`, `*-free`, `*contributor*`) are refused unless you turn on the plugin's **Allow free models** setting (`allow_free_models`), because some keep or train on prompts. Leave it off for code you aren't allowed to share.
+Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which makes them the biggest saving here. Some keep or train on prompts and code, so the tool's description tells Claude to say so and ask you before the first free call in a session. Once you agree, Claude uses `free` first for anything it can handle. It never picks free for an employer's or client's code unless you say so. To turn free models off for a repo, set `"allow_free_models": false` in its `.opencode-bridge.json`; to turn them off everywhere, set `OC_ALLOW_FREE_MODELS=0`.
 
 **Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It maps to opencode's `--variant`, and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
 
@@ -57,12 +57,12 @@ Free Zen models (`opencode/*`, `*-free`, `*contributor*`) are refused unless you
 
 | Tier | Then tries |
 | --- | --- |
-| `free` | `opencode/deepseek-v4.1-flash-free` |
+| `free` | `opencode/deepseek-v4.1-flash-free`, `opencode/mimo-v2.6-flash-free`, then the paid `opencode-go/glm-5.3-flash` |
 | `flash` | `opencode-go/deepseek-v4.1-flash`, `opencode-go/qwen3.8-flash` |
 | `code` | `opencode-go/kimi-k2.7-code`, `opencode-go/deepseek-v4-pro` |
 | `pro` | `opencode-go/deepseek-v4-pro`, `opencode-go/qwen4-max` |
 
-Set your own with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn it off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`. A paid tier never falls back to a free model unless free models are allowed.
+Set your own with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn it off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`. A paid tier never falls back to a free model, since you agreed to free models only when asked.
 
 **Verify.** `oc_code` takes `verify`, a shell command such as `npm test`. The bridge tells the model the command must pass, runs it in the worktree afterward, and returns `verify.passed`, the exit code and the output's tail. Claude can then judge the result without reading the whole diff.
 

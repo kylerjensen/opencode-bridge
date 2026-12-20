@@ -38,11 +38,11 @@ function main() {
   let hint;
   if (!state.bigFileHinted && input.tool_name === "Read" && size > BIG_FILE_KB * 1024) {
     state.bigFileHinted = true;
-    hint = `That file was about ${Math.round(size / 1024)} KB. OpenCode Bridge's oc_ask with files can read and summarize large files on a cheaper model, returning only the summary.`;
+    hint = `That file was about ${Math.round(size / 1024)} KB. OpenCode Bridge's oc_ask with files can read and summarize large files on a cheaper or free model, returning only the summary.`;
   } else if (state.reads - state.readsAtHint >= READS_PER_HINT || state.bytes - state.bytesAtHint >= KB_PER_HINT * 1024) {
     hint =
       `Claude has read ${state.reads} files or searches this session (about ${Math.round(state.bytes / 1024)} KB). ` +
-      `If more bulk reading is ahead, OpenCode Bridge's oc_ask with files, or oc_code in plan mode, can do it on a cheaper model (see the delegate-to-opencode skill).`;
+      `If more bulk reading is ahead, OpenCode Bridge's oc_ask with files, or oc_code in plan mode, can do it on a cheaper or free model (see the delegate-to-opencode skill).`;
   }
   if (hint) {
     state.hints += 1;

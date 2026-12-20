@@ -13,7 +13,12 @@ const server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
 const tier = z
   .enum(["free", "flash", "code", "pro"])
   .optional()
-  .describe("Model tier: free (no cost, needs the allow_free_models setting), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning)");
+  .describe(
+    "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). " +
+      "WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. " +
+      "Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. " +
+      "Never pick free for an employer's or client's code unless the user says so.",
+  );
 
 const effort = z
   .enum(["low", "medium", "high", "max"])
@@ -88,7 +93,7 @@ server.registerTool(
     inputSchema: z.object({
       prompt: z.string().min(1).describe("The full question or instruction, self-contained"),
       tier,
-      model: z.string().optional().describe("Exact provider/model id; overrides tier"),
+      model: z.string().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       files: z.array(z.string()).optional().describe("Paths of files to attach, relative to the working directory"),
       timeout_s: z.number().int().min(10).max(900).optional().describe("Default 180"),
       effort,
@@ -120,7 +125,7 @@ server.registerTool(
       dir: z.string().optional().describe("Absolute path of the repo or folder to work in (recommended); default this server's working directory, or the one repo inside it"),
       mode: z.enum(["edit", "plan"]).optional().describe("edit (default) or plan"),
       tier,
-      model: z.string().optional().describe("Exact provider/model id; overrides tier"),
+      model: z.string().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       timeout_s: z.number().int().min(30).max(3600).optional().describe("Capped by max_task_minutes (default 15 min)"),
       branch: z.string().optional().describe("Continue on a branch an earlier oc_code call returned"),
       session_id: z.string().optional().describe("Continue the OpenCode session an earlier call returned"),

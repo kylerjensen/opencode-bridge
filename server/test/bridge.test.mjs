@@ -81,8 +81,12 @@ test("oc_ask sends the prompt verbatim and reports usage", async () => {
   });
 });
 
-test("free models are refused unless allowed", async () => {
+test("free models work by default and can be turned off", async () => {
   await withServer(os.tmpdir(), {}, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", model: "opencode/big-pickle" })).structuredContent;
+    assert.equal(s.status, "ok");
+  });
+  await withServer(os.tmpdir(), { OC_ALLOW_FREE_MODELS: "0" }, async ({ call }) => {
     const r = await call("oc_ask", { prompt: "hi", model: "opencode/big-pickle" });
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /free model/);
@@ -347,25 +351,36 @@ test("effort maps to opencode's variant, and medium leaves the model's default",
   assert.ok(!b.args.includes("--variant"));
 });
 
-test("the free tier needs the allow_free_models setting", async () => {
+test("the free tier works without a setting, warns in its schema, and a repo can turn it off", async () => {
   const repo = makeRepo();
-  await withServer(repo, {}, async ({ call }) => {
-    const r = await call("oc_ask", { prompt: "hi", tier: "free" });
-    assert.equal(r.isError, true);
-    assert.match(r.content[0].text, /allow_free_models/);
-  });
-  await withServer(repo, { OC_ALLOW_FREE_MODELS: "true" }, async ({ call }) => {
+  await withServer(repo, {}, async ({ call, rpc }) => {
     const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
     assert.equal(s.status, "ok");
     assert.equal(s.model, "opencode/glm-5.3-flash-free");
+    const tools = (await rpc("tools/list", {})).result.tools;
+    const tierDoc = tools.find((t) => t.name === "oc_code").inputSchema.properties.tier.description;
+    assert.match(tierDoc, /WARNING.*train on prompts.*ask if it's okay/s);
+  });
+  const off = makeRepo();
+  fs.writeFileSync(path.join(off, "notes.md"), "x");
+  fs.writeFileSync(path.join(off, ".opencode-bridge.json"), JSON.stringify({ allow_free_models: false }));
+  await withServer(off, {}, async ({ call }) => {
+    const r = await call("oc_code", { task: "add hello", tier: "free" });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /turned off/);
   });
 });
 
-test("paid tiers never fall back to free models unless allowed", async () => {
+test("paid tiers never fall back to free models", async () => {
   const repo = makeRepo();
   await withServer(repo, { FAKE_FAIL_MODELS: "opencode-go/glm-5.3-flash", OC_FALLBACK_FLASH: "opencode/glm-5.3-flash-free,opencode-go/qwen3.8-flash" }, async ({ call }) => {
     const s = (await call("oc_ask", { prompt: "hi" })).structuredContent;
     assert.equal(s.model, "opencode-go/qwen3.8-flash");
+  });
+  // The free tier may fall back to another free model.
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode/glm-5.3-flash-free" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.model, "opencode/deepseek-v4.1-flash-free");
   });
 });
 

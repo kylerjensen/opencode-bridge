@@ -22996,13 +22996,14 @@ function isFreeModel(model) {
   return model.startsWith("opencode/") || /-free$/.test(model) || /contributor/.test(model);
 }
 var DEFAULT_FALLBACKS = {
-  free: ["opencode/deepseek-v4.1-flash-free"],
+  free: ["opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free", "opencode-go/glm-5.3-flash"],
   flash: ["opencode-go/deepseek-v4.1-flash", "opencode-go/qwen3.8-flash"],
   code: ["opencode-go/kimi-k2.7-code", "opencode-go/deepseek-v4-pro"],
   pro: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen4-max"]
 };
 function freeAllowed(repo) {
-  return repo?.allow_free_models ?? ["1", "true"].includes(String(process.env.OC_ALLOW_FREE_MODELS ?? "").toLowerCase());
+  if (repo?.allow_free_models !== void 0) return repo.allow_free_models;
+  return !["0", "false", "off"].includes(String(process.env.OC_ALLOW_FREE_MODELS ?? "").toLowerCase());
 }
 function resolveModels(opts) {
   const tier2 = opts.tier ?? "code";
@@ -23012,7 +23013,7 @@ function resolveModels(opts) {
   const list = opts.repo?.fallbacks?.[tier2] ?? (env !== void 0 ? env.split(",").map((m) => m.trim()).filter(Boolean) : DEFAULT_FALLBACKS[tier2]);
   const defaultFirst = opts.repo?.tiers?.[tier2] ?? process.env[`OC_MODEL_${tier2.toUpperCase()}`] ?? DEFAULT_TIERS[tier2];
   const chain = [first, ...first !== defaultFirst ? [defaultFirst] : [], ...list];
-  return [...new Set(chain)].filter((m, i) => i === 0 || !isFreeModel(m) || freeAllowed(opts.repo));
+  return [...new Set(chain)].filter((m, i) => i === 0 || !isFreeModel(m) || isFreeModel(first));
 }
 function resolveModel(opts) {
   const tier2 = opts.tier ?? "code";
@@ -23020,7 +23021,7 @@ function resolveModel(opts) {
   const model = opts.model ?? opts.repo?.tiers?.[tier2] ?? envTier ?? DEFAULT_TIERS[tier2];
   if (isFreeModel(model) && !freeAllowed(opts.repo)) {
     throw new PolicyError(
-      `${model} is a free model, and free models may keep or train on prompts. Use a Go tier, or turn on the plugin's "allow_free_models" setting (the user decides this; a repo can also set it in ${CONFIG_FILE}).`
+      `${model} is a free model, and free models may keep or train on prompts. Free models are turned off here by ${CONFIG_FILE} ("allow_free_models": false) or OC_ALLOW_FREE_MODELS. Use a paid tier.`
     );
   }
   return model;
@@ -23587,7 +23588,9 @@ function runningResult(job) {
 
 // src/index.ts
 var server = new McpServer({ name: "opencode-bridge", version: "0.2.0" });
-var tier = _enum(["free", "flash", "code", "pro"]).optional().describe("Model tier: free (no cost, needs the allow_free_models setting), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning)");
+var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
+  "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
+);
 var effort = _enum(["low", "medium", "high", "max"]).optional().describe("Reasoning effort; default the model's own. Lower is faster and cheaper");
 var fallback = boolean2().optional().describe("Retry with the tier's next model if one is slow or unavailable (default true)");
 function asResult(output) {
@@ -23636,7 +23639,7 @@ server.registerTool(
     inputSchema: object({
       prompt: string2().min(1).describe("The full question or instruction, self-contained"),
       tier,
-      model: string2().optional().describe("Exact provider/model id; overrides tier"),
+      model: string2().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       files: array(string2()).optional().describe("Paths of files to attach, relative to the working directory"),
       timeout_s: number2().int().min(10).max(900).optional().describe("Default 180"),
       effort,
@@ -23657,7 +23660,7 @@ server.registerTool(
       dir: string2().optional().describe("Absolute path of the repo or folder to work in (recommended); default this server's working directory, or the one repo inside it"),
       mode: _enum(["edit", "plan"]).optional().describe("edit (default) or plan"),
       tier,
-      model: string2().optional().describe("Exact provider/model id; overrides tier"),
+      model: string2().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       timeout_s: number2().int().min(30).max(3600).optional().describe("Capped by max_task_minutes (default 15 min)"),
       branch: string2().optional().describe("Continue on a branch an earlier oc_code call returned"),
       session_id: string2().optional().describe("Continue the OpenCode session an earlier call returned"),
