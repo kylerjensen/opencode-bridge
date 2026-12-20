@@ -19,7 +19,7 @@ export interface RepoConfig {
 export const CONFIG_FILE = ".opencode-bridge.json";
 
 const DEFAULT_TIERS: Record<Tier, string> = {
-  free: "opencode/glm-5.3-flash-free",
+  free: "opencode/deepseek-v4.1-flash-free",
   flash: "opencode-go/glm-5.3-flash",
   code: "opencode-go/glm-5.3",
   pro: "opencode-go/kimi-k3.1-pro",
@@ -71,10 +71,21 @@ export function isFreeModel(model: string): boolean {
 }
 
 /** Models to fall back to, in order, when a tier's model is slow or unavailable. */
+/**
+ * Models to fall back to, in order, when a tier's model is slow or unavailable. Each chain is
+ * checked against OpenCode's live lists before use, so a retired model is skipped.
+ * Free models first list the ones whose providers say they keep no data or don't train on it.
+ */
 const DEFAULT_FALLBACKS: Record<Tier, string[]> = {
-  free: ["opencode/deepseek-v4.1-flash-free", "opencode/mimo-v2.6-flash-free", "opencode-go/glm-5.3-flash"],
+  free: [
+    "opencode/hy4-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/iceman-free",
+    "opencode-go/glm-5.3-flash",
+  ],
   flash: ["opencode-go/deepseek-v4.1-flash", "opencode-go/qwen3.8-flash"],
-  code: ["opencode-go/kimi-k2.7-code", "opencode-go/deepseek-v4-pro"],
+  code: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen3.8-max"],
   pro: ["opencode-go/deepseek-v4-pro", "opencode-go/qwen4-max"],
 };
 

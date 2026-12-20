@@ -6,7 +6,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { EventCollector, ensureOpencode, explainError, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
-import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, type Tier } from "./policy.js";
+import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, isFreeModel, type Tier } from "./policy.js";
+import { covers, liveCatalog, lookup } from "./catalog.js";
 
 const execFileP = promisify(execFile);
 const MAX_CHARS = () => Number(process.env.OC_MAX_RESULT_CHARS ?? 6000);
@@ -32,7 +33,7 @@ function usage(model: string, r: RunResult): Usage {
 }
 
 function failure(r: RunResult): string | undefined {
-  if (r.stalled) return "The model stopped responding.";
+  if (r.stalled) return `The model didn't start answering within ${Math.round(STALL_MS() / 1000)} seconds.`;
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
   if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
@@ -54,12 +55,33 @@ export interface Progress {
 
 export interface Attempt {
   model: string;
-  outcome: "ok" | "error" | "stalled" | "timeout";
+  outcome: "ok" | "error" | "stalled" | "timeout" | "skipped";
   seconds: number;
   error?: string;
 }
 
-const STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 120) * 1000;
+const STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 180) * 1000;
+
+/**
+ * Checks a model chain against OpenCode's live lists: models OpenCode no longer offers are
+ * skipped up front instead of failing one by one. A model the caller named is kept as asked.
+ * When every free model in the chain is gone, other free models on the live list are added.
+ */
+async function liveChain(models: string[], explicit: boolean): Promise<{ models: string[]; skipped: Attempt[] }> {
+  const catalog = await liveCatalog();
+  if (!catalog) return { models, skipped: [] };
+  const kept: string[] = [];
+  const skipped: Attempt[] = [];
+  models.forEach((m, i) => {
+    if ((explicit && i === 0) || !covers(catalog, m) || lookup(catalog, m)) kept.push(m);
+    else skipped.push({ model: m, outcome: "skipped", seconds: 0, error: "OpenCode doesn't list this model now" });
+  });
+  if (isFreeModel(models[0]) && !kept.some(isFreeModel)) {
+    const extra = [...catalog.opencode.values()].filter((m) => m.free && m.tools).map((m) => `opencode/${m.id}`);
+    kept.unshift(...extra.slice(0, 4));
+  }
+  return { models: kept.length ? kept : models, skipped };
+}
 
 /** Worth trying another model: the model was slow, overloaded or unavailable, not the request or the account. */
 export function retryable(r: RunResult): boolean {
@@ -85,11 +107,13 @@ async function runWithFallback(opts: {
   progress?: Progress;
   /** Undo a failed attempt's partial work before the next model starts. */
   beforeRetry?: () => Promise<void>;
+  /** Models the live check left out, reported with the tries. */
+  skipped?: Attempt[];
 }): Promise<{ r: RunResult; model: string; attempts: Attempt[] }> {
   const bin = await ensureOpencode();
   const { env } = await prepareConfig();
   const deadline = Date.now() + opts.budgetMs;
-  const attempts: Attempt[] = [];
+  const attempts: Attempt[] = [...(opts.skipped ?? [])];
   const total: Tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
   let cost = 0;
   let r: RunResult | undefined;
@@ -113,7 +137,10 @@ async function runWithFallback(opts: {
       seconds: Math.round((Date.now() - started) / 1000),
       ...(err ? { error: err } : {}),
     });
-    if (!err || !retryable(r) || Date.now() >= deadline - 5000) break;
+    // Retry only a model that failed before doing any work. One that already read, wrote or ran
+    // things keeps its work: starting over on another model would pay for it all again.
+    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
+    if (!err || !retryable(r) || didWork || Date.now() >= deadline - 5000) break;
   }
   return { r: { ...r!, tokens: total, cost }, model, attempts };
 }
@@ -152,7 +179,11 @@ export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Pro
   }
   let repoCfg;
   for (const root of roots) repoCfg = await checkRepo(root);
-  const models = resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback });
+  const chain = await liveChain(
+    resolveModels({ model: input.model, tier: input.tier ?? "flash", repo: repoCfg, fallback: input.fallback }),
+    Boolean(input.model),
+  );
+  const models = chain.models;
 
   // Run in an empty directory so no project instructions leak into a plain question.
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "oc-ask-"));
@@ -168,6 +199,7 @@ export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Pro
       input: input.prompt,
       budgetMs: (input.timeout_s ?? 180) * 1000,
       progress,
+      skipped: chain.skipped,
     });
     const err = failure(r);
     return {
@@ -376,7 +408,11 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
   }
 
   const repoCfg = await checkRepo(snapshotOf ?? root!);
-  const models = resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback });
+  const chain = await liveChain(
+    resolveModels({ model: input.model, tier: input.tier ?? "code", repo: repoCfg, fallback: input.fallback }),
+    Boolean(input.model),
+  );
+  const models = chain.models;
   const startHead = (await git(workRoot, ["rev-parse", "HEAD"])).trim();
   // Keep the same relative directory inside the worktree.
   const workDir = snapshotOf ? workRoot : path.join(workRoot, path.relative(root!, dir));
@@ -410,7 +446,8 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
       input: task,
       budgetMs: Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg)),
       progress,
-      // A slow or failed model may have left half an edit behind: start the next one clean.
+      skipped: chain.skipped,
+      // A model that failed before doing work may still have left a stray file: start the next one clean.
       beforeRetry: async () => {
         await git(workRoot, ["reset", "-q", "--hard", startHead]);
         await git(workRoot, ["clean", "-fdq"]);

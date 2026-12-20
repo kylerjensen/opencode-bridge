@@ -51,14 +51,14 @@ Keep the brief tight. Don't paste file contents into an `oc_code` task: the mode
 
 ## Picking a tier and effort
 
-- `free`: costs nothing at all, so it's the best saving this plugin has. Free models may keep or train on prompts, files and code, so at your first delegation in a session, tell the user that in a sentence and ask whether free models are okay for this work. Once they say yes, use `free` first for everything it can handle, and move up to a paid tier only when the task is too hard for it or its result needed redoing. It falls back to other free models, then to `flash`, by itself. Don't use it for an employer's or client's code unless the user said that's fine.
+- `free`: costs nothing at all, so it's the best saving this plugin has. Free models may keep or train on prompts, files and code, so at your first delegation in a session, tell the user that in a sentence and ask whether free models are okay for this work. Once they say yes, use `free` first for everything it can handle, and move up to a paid tier only when the task is too hard for it or its result needed redoing. It falls back to other free models, then to `flash`, by itself, and skips free models OpenCode has retired. Don't use it for an employer's or client's code unless the user said that's fine.
 - `flash`: cheapest paid tier. Bulk reading, summaries, classification. Default for `oc_ask` when free isn't agreed.
 - `code`: default for `oc_code`. Ordinary implementation work.
 - `pro`: harder reasoning or a stronger review. Costs more of the user's allowance.
 
 `effort` sets reasoning effort: `low` for mechanical work like summaries and renames, `high` or `max` for tricky logic. Leave it out for the model's default.
 
-If a model is slow or unavailable, the bridge retries with the tier's next model by itself and lists every try in `attempts`. It doesn't retry on account problems like a bad key or a used-up plan.
+If a model is unavailable or never starts answering, the bridge retries with the tier's next model by itself and lists every try in `attempts`. It doesn't retry on account problems like a bad key or a used-up plan, or once a model has done some work: that work stays on the branch for you to keep, fix or discard.
 
 ## After oc_code returns
 
@@ -71,7 +71,7 @@ If a model is slow or unavailable, the bridge retries with the tier's next model
 
 ## Is it paying off?
 
-The point of delegating is to spend less of the user's Claude usage. Every result carries `savings`: what the run cost on OpenCode and an estimate of the Claude tokens it saved after the cost of handing it off. A negative number means that delegation cost Claude more than doing the work itself.
+The point of delegating is to spend less of the user's Claude usage. Every result carries `savings`: what the run cost on OpenCode and an estimate of the Claude tokens it saved after the cost of handing it off. A negative number means that delegation cost Claude more than doing the work itself. A run that failed, changed nothing or failed its `verify` check always counts as a loss.
 
 - When you finish a piece of work that used delegation, call `oc_stats` and tell the user in one line what OpenCode cost and roughly how many Claude tokens it saved this session.
 - If a kind of task keeps coming back with negative savings, or you keep redoing its results, stop delegating that kind of task in this session and say so.

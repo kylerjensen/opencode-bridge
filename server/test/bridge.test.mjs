@@ -34,7 +34,7 @@ function makeRepo({ optIn } = {}) {
 }
 
 async function withServer(cwd, extraEnv, fn) {
-  const env = { ...process.env, OC_BRIDGE_OPENCODE_BIN: FAKE, CLAUDE_PLUGIN_DATA: tmp("ocb-data-"), ...extraEnv };
+  const env = { ...process.env, OC_BRIDGE_OPENCODE_BIN: FAKE, CLAUDE_PLUGIN_DATA: tmp("ocb-data-"), OC_LIVE_CATALOG: "off", ...extraEnv };
   delete env.CLAUDE_CODE_REMOTE;
   delete env.OPENCODE_API_KEY;
   delete env.OC_BRIDGE_API_KEY;
@@ -308,10 +308,10 @@ test("an unavailable model falls back to the tier's next one", async () => {
   await withServer(repo, { FAKE_FAIL_MODELS: "opencode-go/glm-5.3" }, async ({ call }) => {
     const s = (await call("oc_code", { task: "add hello" })).structuredContent;
     assert.equal(s.status, "ok");
-    assert.equal(s.model, "opencode-go/kimi-k2.7-code");
+    assert.equal(s.model, "opencode-go/deepseek-v4-pro");
     assert.deepEqual(s.attempts.map((a) => [a.model, a.outcome]), [
       ["opencode-go/glm-5.3", "error"],
-      ["opencode-go/kimi-k2.7-code", "ok"],
+      ["opencode-go/deepseek-v4-pro", "ok"],
     ]);
   });
 });
@@ -356,7 +356,7 @@ test("the free tier works without a setting, warns in its schema, and a repo can
   await withServer(repo, {}, async ({ call, rpc }) => {
     const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
     assert.equal(s.status, "ok");
-    assert.equal(s.model, "opencode/glm-5.3-flash-free");
+    assert.equal(s.model, "opencode/deepseek-v4.1-flash-free");
     const tools = (await rpc("tools/list", {})).result.tools;
     const tierDoc = tools.find((t) => t.name === "oc_code").inputSchema.properties.tier.description;
     assert.match(tierDoc, /WARNING.*train on prompts.*ask if it's okay/s);
@@ -378,9 +378,9 @@ test("paid tiers never fall back to free models", async () => {
     assert.equal(s.model, "opencode-go/qwen3.8-flash");
   });
   // The free tier may fall back to another free model.
-  await withServer(repo, { FAKE_FAIL_MODELS: "opencode/glm-5.3-flash-free" }, async ({ call }) => {
+  await withServer(repo, { FAKE_FAIL_MODELS: "opencode/deepseek-v4.1-flash-free" }, async ({ call }) => {
     const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
-    assert.equal(s.model, "opencode/deepseek-v4.1-flash-free");
+    assert.equal(s.model, "opencode/hy4-flash-free");
   });
 });
 
@@ -433,4 +433,89 @@ test("the delegation hint fires after many reads, a few times at most, and can b
     env: { ...process.env, CLAUDE_PLUGIN_DATA: data },
   }).toString();
   assert.match(JSON.parse(big).hookSpecificOutput.additionalContext, /KB/);
+});
+
+import http from "node:http";
+
+async function withCatalog(lists, fn) {
+  const server = http.createServer((req, res) => {
+    const body = req.url.startsWith("/inference/go/") ? lists.go : lists.opencode;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ object: "list", data: body }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    return await fn({ OC_LIVE_CATALOG: "on", OC_LIVE_CATALOG_URL_BASE: base, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+  } finally {
+    server.close();
+  }
+}
+
+const freeModel = (id) => ({ id, type: "chat", cost: { text: { input: { price: 0 }, output: { price: 0 } } }, capabilities: { tools: { supported: true } } });
+const paidModel = (id) => ({ id, type: "chat", cost: { text: { input: { price: 0.15 }, output: { price: 0.6 } } } });
+
+test("models OpenCode no longer lists are skipped before any call", async () => {
+  const repo = makeRepo();
+  const lists = {
+    opencode: [freeModel("mimo-v2.6-flash-free"), freeModel("big-pickle")],
+    go: [paidModel("glm-5.3"), paidModel("glm-5.3-flash"), paidModel("qwen3.8-max")],
+  };
+  await withCatalog(lists, async (env) => {
+    await withServer(repo, env, async ({ call }) => {
+      const a = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+      assert.equal(a.status, "ok");
+      assert.equal(a.model, "opencode/mimo-v2.6-flash-free");
+      assert.ok(a.attempts.some((t) => t.model === "opencode/deepseek-v4.1-flash-free" && t.outcome === "skipped"));
+      const c = (await call("oc_code", { task: "add hello", fallback: true })).structuredContent;
+      assert.equal(c.model, "opencode-go/glm-5.3");
+      assert.ok(c.attempts.some((t) => t.model === "opencode-go/deepseek-v4-pro" && t.outcome === "skipped"));
+    });
+  });
+});
+
+test("when every listed free model is gone, other live free models are tried", async () => {
+  const repo = makeRepo();
+  await withCatalog({ opencode: [freeModel("brand-new-free")], go: [paidModel("glm-5.3-flash")] }, async (env) => {
+    await withServer(repo, env, async ({ call }) => {
+      const a = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+      assert.equal(a.model, "opencode/brand-new-free");
+    });
+  });
+});
+
+test("a model that already did work keeps it instead of starting over on another model", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_WORK_THEN_FAIL_MODELS: "opencode-go/glm-5.3" }, async ({ call }) => {
+    const r = await call("oc_code", { task: "add hello" });
+    const s = r.structuredContent;
+    assert.equal(s.attempts.length, 1, "no second model paid for the same work");
+    assert.equal(s.status, "error");
+    assert.deepEqual(s.files_changed.map((f) => f.path), ["hello.txt"], "the work is kept on the branch");
+    assert.ok(s.savings.est_claude_tokens_saved < 0, "a failed run counts as a loss");
+    assert.match(s.savings.note, /saved no Claude work/);
+    const st = (await call("oc_stats", {})).structuredContent;
+    assert.equal(st.unusable, 1);
+    assert.equal(st.wasted_usd, 0.01);
+    assert.equal(st.est_claude_work_tokens, 0);
+  });
+});
+
+test("a long silent stretch after the model has started isn't treated as a stall", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LATE_SILENCE_MS: "2500", OC_STALL_SECONDS: "1" }, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.attempts.length, 1);
+  });
+});
+
+test("runs with no change or a failed check save nothing", async () => {
+  const repo = makeRepo();
+  await withServer(repo, {}, async ({ call }) => {
+    const bad = (await call("oc_code", { task: "add hello", verify: "exit 1" })).structuredContent;
+    assert.ok(bad.savings.est_claude_tokens_saved < 0);
+    const plan = (await call("oc_code", { task: "plan it", mode: "plan" })).structuredContent;
+    assert.equal(plan.savings.note, undefined, "a plan is a usable answer");
+  });
 });
