@@ -5,8 +5,9 @@ import * as z from "zod";
 import { ocAsk, ocCode } from "./tools.js";
 import { PolicyError } from "./policy.js";
 import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
+import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.1.2" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.1.3" });
 
 const tier = z
   .enum(["flash", "code", "pro"])
@@ -27,6 +28,24 @@ function asError(err: unknown) {
   return { content: [{ type: "text" as const, text: message }], isError: true };
 }
 
+const wait_s = z
+  .number()
+  .int()
+  .min(0)
+  .max(300)
+  .optional()
+  .describe("Seconds to wait before returning status 'running' with a job_id (default 45, under the client's tool timeout)");
+
+/** Run a tool call as a job and wait for it a while, so slow runs never hit the client's timeout. */
+async function respond(kind: string, run: () => Promise<object>, wait?: number) {
+  const job = startJob(kind, run);
+  return (await waitFor(job, waitSeconds(wait))) ? finished(job) : asResult(runningResult(job));
+}
+
+function finished(job: Job) {
+  return job.error !== undefined ? asError(job.error) : asResult({ ...job.result, job_id: job.id });
+}
+
 server.registerTool(
   "oc_ask",
   {
@@ -42,16 +61,11 @@ server.registerTool(
       model: z.string().optional().describe("Exact provider/model id; overrides tier"),
       files: z.array(z.string()).optional().describe("Paths of files to attach, relative to the working directory"),
       timeout_s: z.number().int().min(10).max(900).optional().describe("Default 180"),
+      wait_s,
     }),
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
-  async (args) => {
-    try {
-      return asResult(await ocAsk(args));
-    } catch (err) {
-      return asError(err);
-    }
-  },
+  async ({ wait_s, ...args }) => respond("oc_ask", () => ocAsk(args), wait_s),
 );
 
 server.registerTool(
@@ -60,6 +74,9 @@ server.registerTool(
     title: "Delegate a coding task to OpenCode",
     description:
       "Run a coding task with a cheap OpenCode model in a fresh git worktree on a new branch, never in the user's checkout. " +
+      "Pass dir as an absolute path to the repo you are working in, since this server's working directory may differ from yours. " +
+      "In a folder that isn't a git repo it works on a copy and returns a patch to apply. " +
+      "Runs often take minutes: a call returns status 'running' with a job_id after wait_s, and oc_result waits for the rest. " +
       "mode 'edit' makes and commits changes and returns the branch, changed files and a diffstat; review with git diff before merging. " +
       "mode 'plan' only investigates and returns a plan. " +
       "Write the task like a ticket: goal, files involved, constraints, how to verify (test command). " +
@@ -67,22 +84,41 @@ server.registerTool(
       "Refused in a repo whose .opencode-bridge.json sets enabled:false.",
     inputSchema: z.object({
       task: z.string().min(1).describe("Self-contained task description with acceptance criteria"),
-      dir: z.string().optional().describe("Directory inside the repo to work in; default the current directory"),
+      dir: z.string().optional().describe("Absolute path of the repo or folder to work in (recommended); default this server's working directory, or the one repo inside it"),
       mode: z.enum(["edit", "plan"]).optional().describe("edit (default) or plan"),
       tier,
       model: z.string().optional().describe("Exact provider/model id; overrides tier"),
       timeout_s: z.number().int().min(30).max(3600).optional().describe("Capped by max_task_minutes (default 15 min)"),
       branch: z.string().optional().describe("Continue on a branch an earlier oc_code call returned"),
       session_id: z.string().optional().describe("Continue the OpenCode session an earlier call returned"),
+      wait_s,
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   },
-  async (args) => {
-    try {
-      return asResult(await ocCode(args));
-    } catch (err) {
-      return asError(err);
+  async ({ wait_s, ...args }) => respond("oc_code", () => ocCode(args), wait_s),
+);
+
+server.registerTool(
+  "oc_result",
+  {
+    title: "Wait for a running OpenCode job",
+    description:
+      "Wait for an oc_code or oc_ask call that returned status 'running', and get its result. " +
+      "Returns status 'running' again if it is still going after wait_s; call again with the same job_id.",
+    inputSchema: z.object({
+      job_id: z.string().min(1).describe("The job_id a running oc_code or oc_ask call returned"),
+      wait_s,
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  async ({ job_id, wait_s }) => {
+    const job = getJob(job_id);
+    if (!job) {
+      return asError(new PolicyError(
+        `No job ${job_id}. It finished over an hour ago or the server restarted; an oc_code run's work is still on its branch or snapshot.`,
+      ));
     }
+    return (await waitFor(job, waitSeconds(wait_s))) ? finished(job) : asResult(runningResult(job));
   },
 );
 

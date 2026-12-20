@@ -118,6 +118,8 @@ export interface CodeOutput extends Usage {
   tools_used: Record<string, number>;
   warnings: string[];
   next_steps?: string[];
+  /** Patch file to apply, when oc_code worked on a copy of a plain folder. */
+  patch?: string;
   error?: string;
 }
 
@@ -137,24 +139,114 @@ async function findWorktree(root: string, branch: string): Promise<string | unde
   return undefined;
 }
 
+const SNAPSHOT_SKIP = new Set([
+  ".git", "node_modules", ".cache", ".npm", ".pnpm-store", ".yarn", ".venv", "venv", "__pycache__",
+  ".next", ".nuxt", "dist", "build", "target", ".gradle", ".terraform", ".tox", ".mypy_cache", ".pytest_cache",
+]);
+const SNAPSHOT_MAX_FILES = () => Number(process.env.OC_SNAPSHOT_MAX_FILES ?? 5000);
+const SNAPSHOT_MAX_BYTES = () => Number(process.env.OC_SNAPSHOT_MAX_MB ?? 200) * 1024 * 1024;
+const SNAPSHOT_PREFIX = "snapshot/";
+
+/** Git repos directly under dir, for sessions that start one level above their checkout. */
+async function childRepos(dir: string): Promise<string[]> {
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  const found: string[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith(".")) continue;
+    const child = path.join(dir, e.name);
+    if (await fs.stat(path.join(child, ".git")).then(() => true, () => false)) found.push(child);
+  }
+  return found.sort();
+}
+
+/** Copy a plain folder into a throwaway git repo, so OpenCode never edits the original. */
+async function makeSnapshot(dir: string): Promise<{ snap: string; base: string; skipped: string[] }> {
+  let files = 0;
+  let bytes = 0;
+  const skipped = new Set<string>();
+  const walk = async (d: string): Promise<void> => {
+    for (const e of await fs.readdir(d, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        if (SNAPSHOT_SKIP.has(e.name)) { skipped.add(e.name); continue; }
+        await walk(path.join(d, e.name));
+      } else if (e.isFile()) {
+        files++;
+        bytes += (await fs.stat(path.join(d, e.name))).size;
+        if (files > SNAPSHOT_MAX_FILES() || bytes > SNAPSHOT_MAX_BYTES()) {
+          throw new PolicyError(
+            `${dir} is too big to copy for oc_code (over ${SNAPSHOT_MAX_FILES()} files or ${SNAPSHOT_MAX_BYTES() / 1024 / 1024} MB). Pass dir for the project folder.`,
+          );
+        }
+      }
+    }
+  };
+  await walk(dir);
+  const parent = path.join(os.tmpdir(), "oc-bridge-snapshots");
+  await fs.mkdir(parent, { recursive: true });
+  const snap = path.join(parent, `${path.basename(dir) || "root"}-${stamp()}-${randomBytes(2).toString("hex")}`);
+  await fs.cp(dir, snap, {
+    recursive: true,
+    verbatimSymlinks: true,
+    filter: (src) => !SNAPSHOT_SKIP.has(path.basename(src)) || src === dir,
+  });
+  await git(snap, ["init", "-q"]);
+  await git(snap, ["add", "-A"]);
+  await git(snap, [...COMMITTER, "commit", "--allow-empty", "--no-verify", "-q", "-m", "oc_code snapshot"]);
+  await fs.writeFile(path.join(snap, ".git", "oc-bridge-source"), dir);
+  return { snap, base: (await git(snap, ["rev-parse", "HEAD"])).trim(), skipped: [...skipped] };
+}
+
+const COMMITTER = ["-c", "user.name=OpenCode via oc_code", "-c", "user.email=oc-bridge@localhost"];
+
 export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<CodeOutput> {
   const mode = input.mode ?? "edit";
-  const dir = path.resolve(cwd, input.dir ?? ".");
-  const root = await gitRoot(dir);
-  if (!root) throw new PolicyError(`${dir} is not inside a git repository; oc_code works in a git worktree.`);
-  const repoCfg = await checkRepo(root);
-  const model = resolveModel({ model: input.model, tier: input.tier ?? "code", repo: repoCfg });
   const warnings: string[] = [];
+  let dir = path.resolve(cwd, input.dir ?? ".");
+  let root = await gitRoot(dir);
 
-  // Work happens in a separate worktree, so the user's checkout is never touched.
-  let worktree: string;
+  // A follow-up on a snapshot goes back to that snapshot, wherever the server started.
+  const snapshotFollowUp = input.branch?.startsWith(SNAPSHOT_PREFIX);
+  if (!root && !input.dir && !snapshotFollowUp) {
+    const repos = await childRepos(dir);
+    if (repos.length === 1) {
+      dir = root = repos[0];
+      warnings.push(`${cwd} isn't a git repo, so oc_code used the one repo inside it, ${root}.`);
+    } else if (repos.length > 1) {
+      throw new PolicyError(`${dir} isn't a git repo but holds several (${repos.map((r) => path.basename(r)).join(", ")}). Pass dir to pick one.`);
+    }
+  }
+
+  // Where OpenCode works: a git worktree for a repo, or a snapshot copy for a plain folder.
+  let workRoot: string; // the worktree or snapshot root
   let branch: string;
   let base: string;
   let created = false;
-  if (input.branch) {
+  let snapshotOf: string | undefined;
+
+  if (snapshotFollowUp) {
+    workRoot = path.join(os.tmpdir(), "oc-bridge-snapshots", input.branch!.slice(SNAPSHOT_PREFIX.length));
+    const source = await fs.readFile(path.join(workRoot, ".git", "oc-bridge-source"), "utf8").catch(() => undefined);
+    if (!source) throw new PolicyError(`No snapshot found for ${input.branch}.`);
+    snapshotOf = source;
+    dir = source;
+    branch = input.branch!;
+    base = (await git(workRoot, ["rev-list", "--max-parents=0", "HEAD"])).trim().split("\n")[0];
+  } else if (!root) {
+    if (dir === path.parse(dir).root || dir === os.homedir()) {
+      throw new PolicyError(`${dir} isn't a project folder or a git repo. Pass dir for the folder to work in.`);
+    }
+    snapshotOf = dir;
+    const s = await makeSnapshot(dir);
+    workRoot = s.snap;
+    base = s.base;
+    branch = SNAPSHOT_PREFIX + path.basename(s.snap);
+    created = true;
+    warnings.push(`${dir} isn't a git repo, so OpenCode worked on a copy. Your files are unchanged until you apply the patch.`);
+    if (s.skipped.length) warnings.push(`The copy left out ${s.skipped.join(", ")}.`);
+  } else if (input.branch) {
     const found = await findWorktree(root, input.branch);
     if (!found) throw new PolicyError(`No worktree found for branch ${input.branch}.`);
-    worktree = found;
+    workRoot = found;
     branch = input.branch;
     // Review range covers every oc_code commit on the branch, not just this follow-up.
     base = (await git(root, ["merge-base", "HEAD", branch])).trim();
@@ -166,28 +258,44 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
     branch = `oc/${stamp()}-${randomBytes(2).toString("hex")}`;
     const parent = path.join(os.tmpdir(), "oc-bridge-worktrees");
     await fs.mkdir(parent, { recursive: true });
-    worktree = path.join(parent, `${path.basename(root)}-${branch.slice(3)}`);
-    await git(root, ["worktree", "add", "-b", branch, worktree, base]);
+    workRoot = path.join(parent, `${path.basename(root)}-${branch.slice(3)}`);
+    await git(root, ["worktree", "add", "-b", branch, workRoot, base]);
     created = true;
   }
-  // Keep the same relative directory inside the worktree.
-  const workDir = path.join(worktree, path.relative(root, dir));
 
-  const bin = await ensureOpencode();
-  const { env } = await prepareConfig();
-  const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", model];
-  args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`);
-  if (input.session_id) args.push("--session", input.session_id);
-  const timeoutMs = Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg));
-  const r = await runOpencode({ bin, args, cwd: workDir, env, input: input.task, timeoutMs });
+  const repoCfg = await checkRepo(snapshotOf ?? root!);
+  const model = resolveModel({ model: input.model, tier: input.tier ?? "code", repo: repoCfg });
+  // Keep the same relative directory inside the worktree.
+  const workDir = snapshotOf ? workRoot : path.join(workRoot, path.relative(root!, dir));
+
+  const discard = async () => {
+    if (!created) return;
+    if (snapshotOf) {
+      await fs.rm(workRoot, { recursive: true, force: true });
+    } else {
+      await git(root!, ["worktree", "remove", "--force", workRoot]).catch(() => {});
+      await git(root!, ["branch", "-D", branch]).catch(() => {});
+    }
+  };
+
+  let r: RunResult;
+  try {
+    const bin = await ensureOpencode();
+    const { env } = await prepareConfig();
+    const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", model];
+    args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`);
+    if (input.session_id) args.push("--session", input.session_id);
+    const timeoutMs = Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg));
+    r = await runOpencode({ bin, args, cwd: workDir, env, input: input.task, timeoutMs });
+  } catch (e) {
+    await discard();
+    throw e;
+  }
   const err = failure(r);
 
   // Plan mode is read-only: report the plan, then throw the worktree away.
   if (mode === "plan") {
-    if (created) {
-      await git(root, ["worktree", "remove", "--force", worktree]).catch(() => {});
-      await git(root, ["branch", "-D", branch]).catch(() => {});
-    }
+    await discard();
     return {
       status: r.timedOut ? "timeout" : err ? "error" : "ok",
       mode,
@@ -202,43 +310,56 @@ export async function ocCode(input: CodeInput, cwd = process.cwd()): Promise<Cod
   }
 
   // Commit whatever OpenCode changed, even after a failure, so nothing is lost.
-  await git(worktree, ["add", "-A"]);
-  const dirty = (await git(worktree, ["diff", "--cached", "--name-only"])).trim().length > 0;
+  await git(workRoot, ["add", "-A"]);
+  const dirty = (await git(workRoot, ["diff", "--cached", "--name-only"])).trim().length > 0;
   if (dirty) {
-    await git(worktree, [
-      "-c", "user.name=OpenCode via oc_code",
-      "-c", "user.email=oc-bridge@localhost",
-      "commit", "--no-verify", "-q", "-m", `oc_code: ${input.task.split("\n")[0].slice(0, 72)}`,
-    ]);
+    await git(workRoot, [...COMMITTER, "commit", "--no-verify", "-q", "-m", `oc_code: ${input.task.split("\n")[0].slice(0, 72)}`]);
   }
-  const range = `${base}..${branch}`;
-  const nameStatus = (await git(root, ["diff", "--name-status", range])).trim();
+  const range = `${base}..HEAD`;
+  const nameStatus = (await git(workRoot, ["diff", "--name-status", range])).trim();
   const files_changed = nameStatus
     ? nameStatus.split("\n").map((l) => {
         const [status, ...rest] = l.split("\t");
         return { status, path: rest.join(" -> ") };
       })
     : [];
-  const diffstat = clip((await git(root, ["diff", "--stat", range])).trim(), 3000);
-
+  const diffstat = clip((await git(workRoot, ["diff", "--stat", range])).trim(), 3000);
   const status: CodeOutput["status"] = r.timedOut ? "timeout" : err ? "error" : files_changed.length ? "ok" : "no_changes";
+
+  let next_steps: string[];
+  let patch: string | undefined;
+  if (snapshotOf) {
+    patch = `${workRoot}.patch`;
+    await fs.writeFile(patch, await git(workRoot, ["diff", "--binary", range]));
+    next_steps = [
+      `Review: git -C ${workRoot} diff ${range}  (or read ${patch})`,
+      `Accept: cd ${snapshotOf} && git apply ${patch}`,
+      `Follow up: call oc_code again with branch "${branch}" and session_id "${r.sessionID ?? ""}"`,
+      `Discard: rm -rf ${workRoot} ${patch}`,
+    ];
+  } else {
+    const fullRange = `${base}..${branch}`;
+    next_steps = [
+      `Review: git diff ${fullRange}`,
+      `Accept: git merge --squash ${branch} (then commit), or git cherry-pick ${fullRange}`,
+      `Follow up: call oc_code again with branch "${branch}" and session_id "${r.sessionID ?? ""}"`,
+      `Discard: git worktree remove --force ${workRoot} && git branch -D ${branch}`,
+    ];
+  }
+
   return {
     status,
     mode,
     summary: clip(r.finalText || r.text),
     branch,
-    worktree,
+    worktree: workRoot,
     base,
+    ...(patch ? { patch } : {}),
     files_changed,
     diffstat,
     tools_used: r.tools,
     warnings,
-    next_steps: [
-      `Review: git diff ${range}`,
-      `Accept: git merge --squash ${branch} (then commit), or git cherry-pick ${range}`,
-      `Follow up: call oc_code again with branch "${branch}" and session_id "${r.sessionID ?? ""}"`,
-      `Discard: git worktree remove --force ${worktree} && git branch -D ${branch}`,
-    ],
+    next_steps,
     ...(err ? { error: err } : {}),
     ...usage(model, r),
   };
