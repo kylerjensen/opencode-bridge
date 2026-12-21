@@ -2,7 +2,8 @@
 // Stand-in for `opencode run --format json`, emitting the same event shapes.
 import fs from "node:fs";
 const args = process.argv.slice(2);
-if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), cfg: process.env.OPENCODE_CONFIG, key: process.env.OC_BRIDGE_EFFECTIVE_KEY ?? null }) + "\n");
+if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), cfg: process.env.OPENCODE_CONFIG, cfgText: process.env.OPENCODE_CONFIG ? fs.readFileSync(process.env.OPENCODE_CONFIG, "utf8") : null, key: process.env.OC_BRIDGE_EFFECTIVE_KEY ?? null, envKey: process.env.OPENCODE_API_KEY ?? null }) + "\n");
+if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\n");
 const agent = args[args.indexOf("--agent") + 1];
 const model = args[args.indexOf("-m") + 1];
 const listed = (v) => (v ?? "").split(",").includes(model);

@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { EventCollector, ensureOpencode, explainError, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
+import { EventCollector, ensureOpencode, explainError, logHints, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
 import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, isFreeModel, type Tier } from "./policy.js";
 import { covers, liveCatalog, lookup } from "./catalog.js";
 
@@ -33,10 +33,10 @@ function usage(model: string, r: RunResult): Usage {
 }
 
 function failure(r: RunResult): string | undefined {
-  if (r.stalled) return `The model didn't start answering within ${Math.round(STALL_MS() / 1000)} seconds.`;
+  if (r.stalled) return "The model didn't start answering.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
-  if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
+  if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}.`;
   return undefined;
 }
 
@@ -86,6 +86,8 @@ async function liveChain(models: string[], explicit: boolean): Promise<{ models:
 /** Worth trying another model: the model was slow, overloaded or unavailable, not the request or the account. */
 export function retryable(r: RunResult): boolean {
   if (r.stalled) return true;
+  // Out of time without a single answer is the model's fault too, not the task's.
+  if (r.timedOut && r.tokens.output === 0) return true;
   if (r.timedOut) return false;
   const msg = r.errors.join(" ");
   if (/\b(401|403)\b|unauthori[sz]ed|invalid api key|forbidden|quota|insufficient|balance|billing|limit reached|usage limit/i.test(msg)) {
@@ -109,9 +111,10 @@ async function runWithFallback(opts: {
   beforeRetry?: () => Promise<void>;
   /** Models the live check left out, reported with the tries. */
   skipped?: Attempt[];
+  /** How long a model may go without finishing its first step before the next one is tried. */
+  stallMs?: number;
 }): Promise<{ r: RunResult; model: string; attempts: Attempt[] }> {
   const bin = await ensureOpencode();
-  const { env } = await prepareConfig();
   const deadline = Date.now() + opts.budgetMs;
   const attempts: Attempt[] = [...(opts.skipped ?? [])];
   const total: Tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
@@ -127,15 +130,19 @@ async function runWithFallback(opts: {
     }
     const started = Date.now();
     const remaining = Math.max(1000, deadline - started);
-    r = await runOpencode({ bin, args: opts.args(model), cwd: opts.cwd, env, input: opts.input, timeoutMs: remaining, collector, stallMs: Math.min(STALL_MS(), remaining) });
+    const { env, unset } = await prepareConfig({ free: isFreeModel(model) });
+    // Leave the later models room: a silent model gets at most half the remaining time.
+    const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(10_000, remaining / 2));
+    r = await runOpencode({ bin, args: [...opts.args(model), "--print-logs", "--log-level", "INFO"], cwd: opts.cwd, env, unset, input: opts.input, timeoutMs: remaining, collector, stallMs });
     for (const k of Object.keys(total) as (keyof Tokens)[]) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure(r);
+    const hints = err ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
       outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1000),
-      ...(err ? { error: err } : {}),
+      ...(err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}),
     });
     // Retry only a model that failed before doing any work. One that already read, wrote or ran
     // things keeps its work: starting over on another model would pay for it all again.
@@ -197,7 +204,9 @@ export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Pro
       },
       cwd: scratch,
       input: input.prompt,
-      budgetMs: (input.timeout_s ?? 180) * 1000,
+      budgetMs: (input.timeout_s ?? 300) * 1000,
+      // A plain question should start answering within a minute.
+      stallMs: Number(process.env.OC_ASK_STALL_SECONDS ?? 60) * 1000,
       progress,
       skipped: chain.skipped,
     });
