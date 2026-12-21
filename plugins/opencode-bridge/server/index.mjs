@@ -22895,13 +22895,23 @@ var BASE_CONFIG = {
     }
   }
 };
-var NO_KEY_HELP = "No OpenCode API key is set, and the paid models (tiers flash, code and pro) need one. Set the plugin's API key option (/plugin configure opencode-bridge) or the OPENCODE_API_KEY environment variable. In a Claude Code cloud session, set it as an environment variable on the environment. The free tier works without a key.";
+var NO_KEY_HELP = "No OpenCode API key is set, and the paid models (tiers flash, code and pro) need one. Set the plugin's API key option (/plugin configure opencode-bridge) or the OPENCODE_API_KEY environment variable. In a Claude Code cloud session, either set OPENCODE_API_KEY as an environment variable on the environment, or add a network secret for opencode.ai (Bearer), which the session's proxy adds to every request. The free tier works without a key.";
 function apiKey() {
   return process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || void 0;
 }
+var PROXY_KEY = "proxy-injected";
+function proxyKeyLikely() {
+  const force = process.env.OC_BRIDGE_PROXY_KEY?.trim().toLowerCase();
+  if (force && ["0", "false", "off", "no"].includes(force)) return false;
+  if (force && ["1", "true", "on", "yes"].includes(force)) return true;
+  return process.env.CLAUDE_CODE_REMOTE === "true" && Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
+}
+function effectiveKey() {
+  return apiKey() ?? (proxyKeyLikely() ? PROXY_KEY : void 0);
+}
 async function prepareConfig(useKey) {
   const config2 = structuredClone(BASE_CONFIG);
-  const key = useKey ? apiKey() : void 0;
+  const key = useKey ? effectiveKey() : void 0;
   const env = {};
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
@@ -23012,7 +23022,7 @@ function explainError(msg) {
   if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
     return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
+    return apiKey() ? `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})` : `OpenCode rejected the request (401). No API key is set here, and the proxy didn't add one: save a Bearer network secret for opencode.ai on the cloud environment, or set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
     return "This session can't reach opencode.ai. In a cloud session, allow the opencode.ai domain in the environment's network settings.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
@@ -23323,16 +23333,16 @@ async function runWithFallback(opts) {
   let r;
   let model = opts.models[0];
   let ran = false;
-  let rung = startRung(Boolean(apiKey()));
+  let rung = startRung(Boolean(effectiveKey()));
   const accessFor = (m) => isFreeModel(m) && rung < 2 ? RUNG_NAMES[rung] : "key";
   const chain = orderModels(opts.models, accessFor, Boolean(opts.keepFirst));
   for (let i = 0; i < chain.length; i++) {
     const free = isFreeModel(chain[i]);
     if (free && rung === 2) {
-      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${apiKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${effectiveKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
       continue;
     }
-    if (!free && !apiKey()) {
+    if (!free && !effectiveKey()) {
       attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: "No OpenCode API key is set" });
       continue;
     }
@@ -23382,7 +23392,7 @@ async function runWithFallback(opts) {
     if (didWork || Date.now() >= deadline - 5e3) break;
     if (r.limited) {
       if (!free) break;
-      rung = giveUp(rung, Boolean(apiKey()));
+      rung = giveUp(rung, Boolean(effectiveKey()));
       if (rung < 2) chain.splice(i, 0, chain[i]);
       continue;
     }
@@ -24036,7 +24046,11 @@ server.registerTool(
 );
 async function main() {
   await server.connect(new StdioServerTransport());
-  if (!apiKey()) console.error("[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY.");
+  if (!apiKey()) {
+    console.error(
+      proxyKeyLikely() ? "[opencode-bridge] no OpenCode API key set: relying on a network secret for opencode.ai, which the session's proxy adds to requests. Without one only the free tier will work." : "[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY."
+    );
+  }
   ensureOpencode((m) => console.error(`[opencode-bridge] ${m}`)).then(
     (bin) => console.error(`[opencode-bridge] using ${bin} (pinned install version ${OPENCODE_VERSION})`),
     (err) => console.error(`[opencode-bridge] opencode not ready yet: ${err?.message ?? err}`)

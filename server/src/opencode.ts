@@ -251,7 +251,8 @@ export const BASE_CONFIG: Record<string, any> = {
 export const NO_KEY_HELP =
   "No OpenCode API key is set, and the paid models (tiers flash, code and pro) need one. " +
   "Set the plugin's API key option (/plugin configure opencode-bridge) or the OPENCODE_API_KEY environment variable. " +
-  "In a Claude Code cloud session, set it as an environment variable on the environment. The free tier works without a key.";
+  "In a Claude Code cloud session, either set OPENCODE_API_KEY as an environment variable on the environment, " +
+  "or add a network secret for opencode.ai (Bearer), which the session's proxy adds to every request. The free tier works without a key.";
 
 /** The user's OpenCode key: the plugin's setting, else OPENCODE_API_KEY. Undefined when neither is set. */
 export function apiKey(): string | undefined {
@@ -259,16 +260,43 @@ export function apiKey(): string | undefined {
 }
 
 /**
- * Writes the runtime opencode config and returns the env for opencode. With useKey and a key set,
- * opencode gets the key for every provider. Otherwise it gets none at all, and any key in the
- * bridge's own environment is removed from the child's: that is the keyless free tier, and a
- * paid model is refused before it gets here. A made-up key is never sent, because OpenCode
- * answers it with a 401 even on free models. The key travels by environment variable
- * (OPENCODE_API_KEY, and the config's {env:} reference) and is never written to disk.
+ * The stand-in key sent to opencode when a network proxy adds the real one. opencode only offers a
+ * paid provider that has a key, so it needs something in the slot; the proxy replaces the header.
+ * Outside such a proxy it earns a 401, so it is only ever used where the proxy is likely to be there.
+ */
+export const PROXY_KEY = "proxy-injected";
+
+/**
+ * Whether requests to opencode.ai probably get the key added on the way out. That is a Claude Code
+ * cloud session (CLAUDE_CODE_REMOTE) whose traffic goes through the agent proxy (HTTPS_PROXY), where a
+ * network secret saved for opencode.ai becomes the Authorization header of every request. Whether such
+ * a secret exists can't be seen from here: if it doesn't, the 401 says so. OC_BRIDGE_PROXY_KEY=1
+ * forces this on, =0 off.
+ */
+export function proxyKeyLikely(): boolean {
+  const force = process.env.OC_BRIDGE_PROXY_KEY?.trim().toLowerCase();
+  if (force && ["0", "false", "off", "no"].includes(force)) return false;
+  if (force && ["1", "true", "on", "yes"].includes(force)) return true;
+  return process.env.CLAUDE_CODE_REMOTE === "true" && Boolean(process.env.HTTPS_PROXY || process.env.https_proxy);
+}
+
+/** The key opencode is given for paid models and keyed free tries: the user's, else the stand-in where a proxy adds the real one. */
+export function effectiveKey(): string | undefined {
+  return apiKey() ?? (proxyKeyLikely() ? PROXY_KEY : undefined);
+}
+
+/**
+ * Writes the runtime opencode config and returns the env for opencode. With useKey and a key to
+ * give (see effectiveKey), opencode gets the key for every provider. Otherwise it gets none at all,
+ * and any key in the bridge's own environment is removed from the child's: that is the keyless free
+ * tier, and a paid model is refused before it gets here. A made-up key is never sent outside a
+ * session whose proxy replaces it, because OpenCode answers it with a 401 even on free models. The key
+ * travels by environment variable (OPENCODE_API_KEY, and the config's {env:} reference) and is
+ * never written to disk.
  */
 export async function prepareConfig(useKey: boolean): Promise<{ env: Record<string, string>; unset: string[] }> {
   const config: Record<string, any> = structuredClone(BASE_CONFIG);
-  const key = useKey ? apiKey() : undefined;
+  const key = useKey ? effectiveKey() : undefined;
   const env: Record<string, string> = {};
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
@@ -413,7 +441,10 @@ export function explainError(msg: string): string {
   if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
     return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
+    return apiKey()
+      ? `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`
+      : `OpenCode rejected the request (401). No API key is set here, and the proxy didn't add one: ` +
+        `save a Bearer network secret for opencode.ai on the cloud environment, or set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
     return "This session can't reach opencode.ai. In a cloud session, allow the opencode.ai domain in the environment's network settings.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))

@@ -23,9 +23,11 @@ It adds four MCP tools, a skill that tells Claude when to use them, and a hook t
 2. **Give it a key.** Pick one:
    - **The plugin's masked setting:** run `/plugin configure opencode-bridge` and enter the key, or pipe it in with `claude plugin configure`.
    - **An environment variable:** set `OPENCODE_API_KEY` before starting Claude Code.
-   - **Claude Code cloud sessions:** add `OPENCODE_API_KEY` as an environment variable on the cloud environment, then start a new session, because variables only load when a session starts. The environment must also allow the `opencode.ai` domain.
+   - **Claude Code cloud sessions:** either add `OPENCODE_API_KEY` as an environment variable on the cloud environment, or save a network secret for `opencode.ai` (a Bearer token holding the key) on it. Then start a new session, because both only load when a session starts. With an environment variable the environment must also allow the `opencode.ai` domain; a network secret allows it by itself.
 
-   Without a key, only the `free` tier works. The paid tiers (`flash`, `code`, `pro`) fail at once with a message that says how to set one. The plugin never sends a made-up key, which OpenCode rejects with a 401 even for free models.
+   With a network secret and no key of its own, the plugin sends opencode a stand-in key (`proxy-injected`), because opencode only offers a paid provider that has one, and the session's proxy replaces it with your real key on the way out. The real key never reaches the VM, so the delegated model can't read it. The plugin does this only in a cloud session (`CLAUDE_CODE_REMOTE=true`) whose traffic goes through the agent proxy (`HTTPS_PROXY`), because anywhere else a made-up key earns a 401. If no secret exists the 401 says so. `OC_BRIDGE_PROXY_KEY=0` turns the stand-in off, `=1` forces it on.
+
+   Without any key and outside such a session, only the `free` tier works. The paid tiers (`flash`, `code`, `pro`) fail at once with a message that says how to set one. The plugin never sends a made-up key where nothing replaces it, because OpenCode rejects one with a 401 even for free models.
 3. **Optional: per-repo control.** Delegation works in any repo by default. To keep a repo's code from being sent to OpenCode, add `.opencode-bridge.json` at its root:
 
    ```json
@@ -93,7 +95,7 @@ Use a **dedicated OpenCode key** for this plugin, one you can revoke without bre
 - **At rest.** A key entered in the masked setting goes to Claude Code's credential store. On Linux that's the plain-text file `~/.claude/.credentials.json` with mode `0600`, under `pluginSecrets`. It isn't encrypted, so any process running as your user can read it. Claude Code's docs say macOS keeps credentials in the encrypted Keychain; that hasn't been verified for plugin secrets yet.
 - **While running.** Claude Code passes the key to the plugin's MCP server as an environment variable, and the server passes it to `opencode` the same way. On Linux, any process running as your user can read another process's environment from `/proc/<pid>/environ`. That includes commands Claude runs and the shell commands the OpenCode model runs inside `oc_code`.
 - **Not written elsewhere.** The plugin never writes the key to disk: its generated opencode config refers to the variable by name. In a test run (with the network blocked), opencode didn't write it to its database or debug log either.
-- **Cloud sessions.** An environment variable is visible to everything in the session's VM, the delegated model included. Use a dedicated key there too.
+- **Cloud sessions.** An environment variable is visible to everything in the session's VM, the delegated model included. Use a dedicated key there too. A network secret for `opencode.ai` is safer: the proxy adds the key outside the VM, so only the stand-in `proxy-injected` is ever visible inside it.
 
 So a model you delegate to, or a prompt injection in the code it reads, could read the key and try to send it out. The plugin's opencode config denies `curl`, `wget`, `ssh`, web fetch and web search for the delegated model, but command-pattern rules can be bypassed. To limit the damage if a key leaks:
 
@@ -109,7 +111,8 @@ So a model you delegate to, or a prompt injection in the code it reads, could re
 
 | Variable | Effect |
 | --- | --- |
-| `OPENCODE_API_KEY` | Key to use when the masked setting is empty. With no key at all, opencode gets none and only free models run |
+| `OPENCODE_API_KEY` | Key to use when the masked setting is empty. With no key at all, opencode gets none and only free models run, unless a cloud session's proxy adds one (see `OC_BRIDGE_PROXY_KEY`) |
+| `OC_BRIDGE_PROXY_KEY` | `1` sends opencode the stand-in key `proxy-injected` when no real key is set, for a proxy that adds the real one; `0` never does. Default: on only in a cloud session behind the agent proxy |
 | `OC_BRIDGE_OPENCODE_BIN` | Path to an `opencode` binary to use instead of installing one |
 | `OC_MODEL_FLASH`, `OC_MODEL_CODE`, `OC_MODEL_PRO` | Default model per tier |
 | `OC_ALLOW_FREE_MODELS=1` | Allow free models everywhere |
