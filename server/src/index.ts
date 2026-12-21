@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 import { ocAsk, ocCode, type Progress } from "./tools.js";
 import { PolicyError } from "./policy.js";
-import { apiKey, ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
+import { apiKey, ensureOpencode, proxyKeyLikely, OPENCODE_VERSION } from "./opencode.js";
 import { record, runSavings, stats } from "./usage.js";
 import { routeHealth } from "./health.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
@@ -190,7 +190,13 @@ server.registerTool(
 
 async function main() {
   await server.connect(new StdioServerTransport());
-  if (!apiKey()) console.error("[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY.");
+  if (!apiKey()) {
+    console.error(
+      proxyKeyLikely()
+        ? "[opencode-bridge] no OpenCode API key set: relying on a network secret for opencode.ai, which the session's proxy adds to requests. Without one only the free tier will work."
+        : "[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY.",
+    );
+  }
   // Warm up: find or install opencode in the background so the first call is fast.
   ensureOpencode((m) => console.error(`[opencode-bridge] ${m}`)).then(
     (bin) => console.error(`[opencode-bridge] using ${bin} (pinned install version ${OPENCODE_VERSION})`),

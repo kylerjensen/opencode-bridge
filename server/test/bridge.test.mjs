@@ -210,6 +210,81 @@ test("a real key in the plugin's setting wins over OPENCODE_API_KEY", async () =
   assert.ok(!entry.cfgText.includes("sk-setting-1"));
 });
 
+// A cloud session whose proxy adds the key (a network secret for opencode.ai) has no key of its own.
+const CLOUD = { CLAUDE_CODE_REMOTE: "true", HTTPS_PROXY: "http://127.0.0.1:1", OPENCODE_API_KEY: "" };
+
+test("in a cloud session with no key, paid tiers run on a stand-in key that the proxy replaces", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(os.tmpdir(), { ...CLOUD, FAKE_LOG: log }, async ({ call }) => {
+    for (const tier of ["flash", "code", "pro"]) {
+      const r = await call("oc_ask", { prompt: "hi", tier });
+      assert.equal(r.structuredContent.status, "ok", tier);
+    }
+  });
+  const entries = readLog(log);
+  assert.equal(entries.length, 3);
+  for (const entry of entries) {
+    assert.equal(entry.envKey, "proxy-injected");
+    assert.equal(entry.key, "proxy-injected");
+    assert.match(entry.cfgText, /OC_BRIDGE_EFFECTIVE_KEY/);
+  }
+});
+
+test("the free tier still goes keyless first in a cloud session, then on a stand-in key", async () => {
+  const repo = makeRepo();
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(repo, { ...CLOUD, FAKE_LOG: log }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.attempts[0].access, "keyless");
+  });
+  assert.equal(readLog(log)[0].envKey, null, "the free try carried no key");
+  await withServer(repo, { ...CLOUD, FAKE_LIMIT_MODELS: DEEPSEEK }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.deepEqual(s.attempts.slice(0, 2).map((a) => `${a.model} ${a.access} ${a.outcome}`), [`${DEEPSEEK} keyless limited`, `${DEEPSEEK} key ok`]);
+  });
+});
+
+test("a real key still wins over the stand-in in a cloud session", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(os.tmpdir(), { ...CLOUD, OPENCODE_API_KEY: "sk-real-1", FAKE_LOG: log }, async ({ call }) => {
+    await call("oc_ask", { prompt: "hi" });
+  });
+  assert.equal(readLog(log).at(-1).envKey, "sk-real-1");
+});
+
+test("the stand-in key is never sent outside a cloud session, or when OC_BRIDGE_PROXY_KEY=0", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  // No proxy (HTTPS_PROXY unset), though in a cloud session.
+  await withServer(os.tmpdir(), { CLAUDE_CODE_REMOTE: "true", HTTPS_PROXY: "", https_proxy: "", OPENCODE_API_KEY: "", FAKE_LOG: log }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi", tier: "flash" });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /No OpenCode API key is set/);
+  });
+  // A cloud session that turned it off.
+  await withServer(os.tmpdir(), { ...CLOUD, OC_BRIDGE_PROXY_KEY: "0", FAKE_LOG: log }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi", tier: "flash" });
+    assert.equal(r.isError, true);
+  });
+  // Forced on outside a cloud session.
+  await withServer(os.tmpdir(), { OC_BRIDGE_PROXY_KEY: "1", OPENCODE_API_KEY: "", FAKE_LOG: log }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi", tier: "flash" });
+    assert.equal(r.structuredContent.status, "ok");
+  });
+  const entries = readLog(log);
+  assert.equal(entries.length, 1, "opencode only ran when the stand-in was forced on");
+  assert.equal(entries[0].envKey, "proxy-injected");
+});
+
+test("a 401 on the stand-in key says the proxy added no key", async () => {
+  await withServer(os.tmpdir(), { ...CLOUD, FAKE_FAIL: "auth" }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi", tier: "flash" });
+    assert.equal(r.isError, true);
+    assert.match(r.structuredContent.error, /network secret for opencode\.ai/);
+  });
+});
+
 test("runs use opencode 2.x flags: no --dir, a private server, archived sessions", async () => {
   const log = path.join(tmp("ocb-log-"), "log.jsonl");
   const repo = makeRepo();

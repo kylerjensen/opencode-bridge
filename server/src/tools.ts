@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { EventCollector, NO_KEY_HELP, apiKey, ensureOpencode, explainError, logHints, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
+import { EventCollector, NO_KEY_HELP, effectiveKey, ensureOpencode, explainError, logHints, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
 import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, isFreeModel, type Tier } from "./policy.js";
 import { covers, liveCatalog, lookup } from "./catalog.js";
 import { RUNG_NAMES, giveUp, orderModels, recordRun, startRung, type Access, type FreeRung } from "./health.js";
@@ -135,18 +135,18 @@ async function runWithFallback(opts: {
   let model = opts.models[0];
   let ran = false;
   // Free models: keyless first, then with the key if keyless is refused, then on to the paid models.
-  let rung: FreeRung = startRung(Boolean(apiKey()));
+  let rung: FreeRung = startRung(Boolean(effectiveKey()));
   // Routes that failed, hit a limit or answered slowly lately go last, and come back after a cooldown.
   const accessFor = (m: string): Access => (isFreeModel(m) && rung < 2 ? RUNG_NAMES[rung] : "key");
   const chain = orderModels(opts.models, accessFor, Boolean(opts.keepFirst));
   for (let i = 0; i < chain.length; i++) {
     const free = isFreeModel(chain[i]);
     if (free && rung === 2) {
-      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${apiKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${effectiveKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
       continue;
     }
-    // Paid models can't run without a key, and sending a made-up one only earns a 401.
-    if (!free && !apiKey()) {
+    // Paid models can't run without a key, and sending a made-up one only earns a 401, except where a proxy adds the real one.
+    if (!free && !effectiveKey()) {
       attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: "No OpenCode API key is set" });
       continue;
     }
@@ -201,7 +201,7 @@ async function runWithFallback(opts: {
       // A paid plan's limit covers every model on it, so another paid model won't help.
       if (!free) break;
       // A refused free try moves down the ladder, and the same model gets its next try there.
-      rung = giveUp(rung, Boolean(apiKey()));
+      rung = giveUp(rung, Boolean(effectiveKey()));
       if (rung < 2) chain.splice(i, 0, chain[i]);
       continue;
     }
