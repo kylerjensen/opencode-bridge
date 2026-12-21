@@ -72,6 +72,8 @@ Then, if a model returns an overload or availability error, or hasn't finished a
 
 The free chain starts with models whose providers, per OpenCode's docs, keep no data or don't train on it (DeepSeek V4.1 Flash Free and Hy4 Flash Free). Set your own chains with `fallbacks` in `.opencode-bridge.json` or `OC_FALLBACK_<TIER>` (comma-separated), turn fallback off per call with `fallback: false` or everywhere with `OC_FALLBACK=off`, and skip the live check with `OC_LIVE_CATALOG=off`. A paid tier never falls back to a free model, since you agreed to free models only when asked.
 
+**Clean commits.** `oc_code` tells the model to change only what the task asks and to mention anything else it noticed in its summary. Build output a model's own test run leaves behind, such as `__pycache__`, `*.pyc`, `.pytest_cache` and `node_modules`, stays out of the commit even without a `.gitignore`, and a warning lists what was left out.
+
 **Verify.** `oc_code` takes `verify`, a shell command such as `npm test`. The bridge tells the model the command must pass, runs it in the worktree afterward, and returns `verify.passed`, the exit code and the output's tail. Claude can then judge the result without reading the whole diff.
 
 ## Delegation hints

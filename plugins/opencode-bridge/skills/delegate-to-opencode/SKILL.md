@@ -65,7 +65,7 @@ If a model is unavailable or never starts answering, the bridge retries with the
 `oc_code` works in a separate git worktree on a new branch, or on a copy of a plain folder, so the user's files are untouched until you accept the change.
 
 1. Check `status`. On `error` or `timeout`, read `error`, and decide whether to retry once with a clearer brief or do the work yourself.
-2. If you passed `verify` and it passed, check `files_changed` and the diffstat, and read only the parts that matter. If it failed, read `verify.output_tail` first. Without `verify`, review the change with the `Review` command from `next_steps` and run the tests yourself.
+2. If you passed `verify` and it passed, check `files_changed` and the diffstat, and read only the parts that matter. A file in `files_changed` that the task didn't call for is an unrequested change: drop it or ask the user before keeping it. If it failed, read `verify.output_tail` first. Without `verify`, review the change with the `Review` command from `next_steps` and run the tests yourself.
 3. Accept with the `Accept` command, fix small problems yourself, or ask for changes with a follow-up `oc_code` call that passes `branch` and `session_id`.
 4. Clean up with the `Discard` command once the branch is merged or abandoned.
 

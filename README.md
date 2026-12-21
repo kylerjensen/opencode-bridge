@@ -43,7 +43,7 @@ The bundled `index.mjs` is committed so the plugin installs without a build step
 
 ## Status
 
-Early, at version 0.3.2, which runs on opencode 2.x (`@opencode/cli`). `oc_ask` has been tested end to end in a Claude Code cloud session with an OpenCode Go plan. `oc_code` has run live since 0.1.3. In 0.2.0's first live run the free tier hit retired free models and stall retries threw away paid work; 0.2.1 fixes both. Fallback, verify, effort, progress and the hint hook pass their integration tests against a stand-in opencode.
+Early, at version 0.3.3, which runs on opencode 2.x (`@opencode/cli`). `oc_ask` has been tested end to end in a Claude Code cloud session with an OpenCode Go plan. `oc_code` has run live since 0.1.3. In 0.2.0's first live run the free tier hit retired free models and stall retries threw away paid work; 0.2.1 fixes both. Fallback, verify, effort, progress and the hint hook pass their integration tests against a stand-in opencode.
 
 ## License
 

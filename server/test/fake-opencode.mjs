@@ -67,6 +67,13 @@ if (process.env.FAKE_MID_DELAY_MS) {
 if (agent === "build") {
   emit("tool_use", { part: { tool: "write", state: { status: "completed" } } });
   fs.writeFileSync("hello.txt", `done: ${msg}\n`);
+  if (process.env.FAKE_BUILD_OUTPUT) {
+    // What a model's own pytest run leaves behind.
+    fs.mkdirSync("pkg/__pycache__", { recursive: true });
+    fs.writeFileSync("pkg/__pycache__/calc.cpython-312.pyc", "junk");
+    fs.mkdirSync(".pytest_cache", { recursive: true });
+    fs.writeFileSync(".pytest_cache/README.md", "junk");
+  }
   emit("text", { part: { id: "t1", type: "text", text: "Created hello" } });
   emit("text", { part: { id: "t1", type: "text", text: ".txt with the message." } });
 } else if (agent === "plan") {

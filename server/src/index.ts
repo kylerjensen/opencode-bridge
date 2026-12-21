@@ -9,7 +9,7 @@ import { record, runSavings, stats } from "./usage.js";
 import { routeHealth } from "./health.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.3.1" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.3.3" });
 
 const tier = z
   .enum(["free", "flash", "code", "pro"])

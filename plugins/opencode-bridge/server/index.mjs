@@ -23537,6 +23537,30 @@ async function makeSnapshot(dir) {
   return { snap, base: (await git(snap, ["rev-parse", "HEAD"])).trim(), skipped: [...skipped] };
 }
 var COMMITTER = ["-c", "user.name=OpenCode via oc_code", "-c", "user.email=oc-bridge@localhost"];
+var BUILD_OUTPUT = [
+  "**/__pycache__/**",
+  "**/*.pyc",
+  "**/*.pyo",
+  "**/.pytest_cache/**",
+  "**/.mypy_cache/**",
+  "**/.ruff_cache/**",
+  "**/.tox/**",
+  "**/*.egg-info/**",
+  "**/.coverage",
+  "**/htmlcov/**",
+  "**/node_modules/**",
+  "**/.DS_Store",
+  "**/.gradle/**",
+  "**/.next/**",
+  "**/target/debug/**"
+];
+var glob = (p) => `:(glob)${p}`;
+async function stageWork(dir) {
+  await git(dir, ["add", "-A", "--", ".", ...BUILD_OUTPUT.map((p) => `:(exclude,glob)${p}`)]);
+  const left = (await git(dir, ["ls-files", "-o", "--exclude-standard", "--", ...BUILD_OUTPUT.map(glob)])).trim();
+  return left ? left.split("\n") : [];
+}
+var SCOPE_RULE = "Change only what this task asks for. Don't add, fix or refactor anything else, even if it looks wrong or missing: mention it in your final summary instead. Don't commit or leave behind build output such as __pycache__ or test caches.";
 async function ocCode(input, cwd = process.cwd(), progress) {
   const mode = input.mode ?? "edit";
   const warnings = [];
@@ -23617,9 +23641,11 @@ async function ocCode(input, cwd = process.cwd(), progress) {
   let r;
   let model;
   let attempts;
-  const task = input.verify ? `${input.task}
+  const task = (input.verify ? `${input.task}
 
-When you're done, this command must pass: ${input.verify}` : input.task;
+When you're done, this command must pass: ${input.verify}` : input.task) + `
+
+${SCOPE_RULE}`;
   try {
     ({ r, model, attempts } = await runWithFallback({
       models,
@@ -23662,7 +23688,11 @@ When you're done, this command must pass: ${input.verify}` : input.task;
     };
   }
   if (progress) progress.phase = "committing";
-  await git(workRoot, ["add", "-A"]);
+  const leftOut = await stageWork(workRoot);
+  if (leftOut.length) {
+    const shown = leftOut.slice(0, 3).join(", ") + (leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : "");
+    warnings.push(`Left ${leftOut.length} build-output file(s) out of the commit: ${shown}.`);
+  }
   const dirty = (await git(workRoot, ["diff", "--cached", "--name-only"])).trim().length > 0;
   if (dirty) {
     await git(workRoot, [...COMMITTER, "commit", "--no-verify", "-q", "-m", `oc_code: ${input.task.split("\n")[0].slice(0, 72)}`]);
@@ -23920,7 +23950,7 @@ function runningResult(job) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.3.1" });
+var server = new McpServer({ name: "opencode-bridge", version: "0.3.3" });
 var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
   "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
 );
