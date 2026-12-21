@@ -2545,15 +2545,15 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     const syms = normalized.symbolKeys;
     const doc = new Doc(["payload", "ctx"], { shape, inst, memo: memo3, syms });
     const parseStr = (k) => `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
-    const prefixStr = (id, k) => `
-          let ${id}_ab = false;
-          for (let i = 0; i < ${id}.issues.length; i++) {
-            const iss = ${id}.issues[i];
+    const prefixStr = (id2, k) => `
+          let ${id2}_ab = false;
+          for (let i = 0; i < ${id2}.issues.length; i++) {
+            const iss = ${id2}.issues[i];
             iss.path = iss.path ? [${k}, ...iss.path] : [${k}];
             payload.issues.push(iss);
-            if (iss.continue !== true) ${id}_ab = true;
+            if (iss.continue !== true) ${id2}_ab = true;
           }
-          if (${id}_ab && ctx && ctx.abortEarly) {
+          if (${id2}_ab && ctx && ctx.abortEarly) {
             payload.value = newResult;
             return payload;
           }`;
@@ -2567,34 +2567,34 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     for (const key of normalized.allKeys) {
       if (key === "__proto__")
         continue;
-      const id = ids[key];
+      const id2 = ids[key];
       const k = typeof key === "symbol" ? `syms[${syms.indexOf(key)}]` : esc(key);
       const isPresent = `${k} in input`;
       const schema = shape[key];
       const optin = schema?._zod?.optin;
       const isOptionalIn = optin !== void 0;
       const isOptionalOut = schema?._zod?.optout === "optional";
-      doc.write(`const ${id} = ${parseStr(k)};`);
+      doc.write(`const ${id2} = ${parseStr(k)};`);
       if (isOptionalIn && isOptionalOut) {
-        const assign = optin === "optional" ? `${id}_present` : `${id}.value !== undefined || ${id}_present`;
+        const assign = optin === "optional" ? `${id2}_present` : `${id2}.value !== undefined || ${id2}_present`;
         doc.write(`
-        const ${id}_present = ${isPresent};
-        if (!${id}.issues.length || ${id}_present) {
-          if (${id}.issues.length) {${prefixStr(id, k)}
+        const ${id2}_present = ${isPresent};
+        if (!${id2}.issues.length || ${id2}_present) {
+          if (${id2}.issues.length) {${prefixStr(id2, k)}
           }
 
           if (${assign}) {
-            newResult[${k}] = ${id}.value;
+            newResult[${k}] = ${id2}.value;
           }
         }
 
       `);
       } else if (!isOptionalIn) {
         doc.write(`
-        const ${id}_present = ${isPresent};
-        if (${id}.issues.length) {${prefixStr(id, k)}
+        const ${id2}_present = ${isPresent};
+        if (${id2}.issues.length) {${prefixStr(id2, k)}
         }
-        if (!${id}_present && !${id}.issues.length) {
+        if (!${id2}_present && !${id2}.issues.length) {
           payload.issues.push({
             code: "invalid_type",
             expected: "nonoptional",
@@ -2607,22 +2607,22 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
           }
         }
 
-        if (${id}_present) {
-          newResult[${k}] = ${id}.value;
+        if (${id2}_present) {
+          newResult[${k}] = ${id2}.value;
         }
 
       `);
       } else {
         doc.write(`
-        if (${id}.issues.length) {${prefixStr(id, k)}
+        if (${id2}.issues.length) {${prefixStr(id2, k)}
         }
       `);
         if (optin === "defaulted") {
-          doc.write(`newResult[${k}] = ${id}.value;`);
+          doc.write(`newResult[${k}] = ${id2}.value;`);
         } else {
           doc.write(`
-        if (${id}.value !== undefined || ${isPresent}) {
-          newResult[${k}] = ${id}.value;
+        if (${id2}.value !== undefined || ${isPresent}) {
+          newResult[${k}] = ${id2}.value;
         }
       `);
         }
@@ -4481,26 +4481,26 @@ function extractDefs(ctx, schema) {
     return;
   const idToSchema = /* @__PURE__ */ new Map();
   for (const entry of ctx.seen.entries()) {
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id) {
-      const existing = idToSchema.get(id);
+    const id2 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id2) {
+      const existing = idToSchema.get(id2);
       if (existing && existing !== entry[0]) {
-        throw new Error(`Duplicate schema id "${id}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
+        throw new Error(`Duplicate schema id "${id2}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
       }
-      idToSchema.set(id, entry[0]);
+      idToSchema.set(id2, entry[0]);
     }
   }
   const makeURI = (entry) => {
     const defsSegment = ctx.target === "draft-2020-12" ? "$defs" : "definitions";
     if (ctx.external) {
       const externalId = ctx.external.registry.get(entry[0])?.id;
-      const uriGenerator = ctx.external.uri ?? ((id2) => id2);
+      const uriGenerator = ctx.external.uri ?? ((id3) => id3);
       if (externalId) {
         return { ref: uriGenerator(externalId) };
       }
-      const id = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
-      entry[1].defId = id;
-      return { defId: id, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id)}` };
+      const id2 = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
+      entry[1].defId = id2;
+      return { defId: id2, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id2)}` };
     }
     const uriPrefix = `#`;
     const defUriPrefix = `${uriPrefix}/${defsSegment}/`;
@@ -4548,8 +4548,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         continue;
       }
     }
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id) {
+    const id2 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id2) {
       extractToDef(entry);
       continue;
     }
@@ -4782,10 +4782,10 @@ function finalize(ctx, schema) {
   } else {
   }
   if (ctx.external?.uri) {
-    const id = ctx.external.registry.get(schema)?.id;
-    if (!id)
+    const id2 = ctx.external.registry.get(schema)?.id;
+    if (!id2)
       throw new Error("Schema is missing an `id` property");
-    result.$id = ctx.external.uri(id);
+    result.$id = ctx.external.uri(id2);
   }
   assignProps(result, root.defId ? root.schema : root.def ?? root.schema);
   const rootMetaId = ctx.metadataRegistry.get(schema)?.id;
@@ -5391,7 +5391,7 @@ function stringifyKeyNames(bySchema, json, visited) {
   const values = json.enum ?? (json.const !== void 0 ? [json.const] : void 0);
   if (!numericType && !values?.some((v) => typeof v === "number"))
     return json;
-  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id, ...rest } = json;
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id: id2, ...rest } = json;
   if (rest.enum)
     rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
   else if (typeof rest.const === "number")
@@ -8223,12 +8223,12 @@ var isHex = new Uint8Array([
   1,
   1
 ]);
-function isValidHex(id, length) {
-  if (typeof id !== "string" || id.length !== length)
+function isValidHex(id2, length) {
+  if (typeof id2 !== "string" || id2.length !== length)
     return false;
   let r = 0;
-  for (let i = 0; i < id.length; i += 4) {
-    r += (isHex[id.charCodeAt(i)] | 0) + (isHex[id.charCodeAt(i + 1)] | 0) + (isHex[id.charCodeAt(i + 2)] | 0) + (isHex[id.charCodeAt(i + 3)] | 0);
+  for (let i = 0; i < id2.length; i += 4) {
+    r += (isHex[id2.charCodeAt(i)] | 0) + (isHex[id2.charCodeAt(i + 1)] | 0) + (isHex[id2.charCodeAt(i + 2)] | 0) + (isHex[id2.charCodeAt(i + 3)] | 0);
   }
   return r === length;
 }
@@ -9746,8 +9746,8 @@ var REF_REWRITE_NAME_MAP_KEYS = /* @__PURE__ */ new Set([
   "dependentSchemas",
   "dependencies"
 ]);
-function establishesNewBase(id) {
-  return id !== void 0 && !(typeof id === "string" && id.startsWith("#"));
+function establishesNewBase(id2) {
+  return id2 !== void 0 && !(typeof id2 === "string" && id2.startsWith("#"));
 }
 function wrapOutputSchemaForLegacy(natural) {
   const $schema = typeof natural["$schema"] === "string" ? natural["$schema"] : void 0;
@@ -11401,13 +11401,13 @@ function extensionStateOf(protocol) {
 function assertExtensionCapabilitiesUnowned(protocol, capabilities) {
   const state = states.get(protocol);
   if (state === void 0 || capabilities.extensions === void 0) return;
-  for (const id of Object.keys(capabilities.extensions)) if (state.owned.has(id) && state.writing !== id) throw new Error(`capabilities.extensions["${id}"] belongs to the installed "${id}" extension; set it from the extension with ctx.capability`);
+  for (const id2 of Object.keys(capabilities.extensions)) if (state.owned.has(id2) && state.writing !== id2) throw new Error(`capabilities.extensions["${id2}"] belongs to the installed "${id2}" extension; set it from the extension with ctx.capability`);
 }
-function writeExtensionCapability(protocol, id, settings, register) {
+function writeExtensionCapability(protocol, id2, settings, register) {
   const state = states.get(protocol);
-  if (state !== void 0) state.writing = id;
+  if (state !== void 0) state.writing = id2;
   try {
-    register({ extensions: { [id]: settings } });
+    register({ extensions: { [id2]: settings } });
   } finally {
     if (state !== void 0) state.writing = void 0;
   }
@@ -11420,7 +11420,7 @@ function assertWrappable(side, method) {
 function installExtensions(protocol, extensions, existing, register, contextFor2) {
   const ids = uniqueExtensionIds(extensions);
   for (const extension of extensions) if (typeof extension.setup !== "function") throw new TypeError(`Extension "${String(extension.id)}" has no setup`);
-  for (const id of ids) if (existing?.extensions !== void 0 && id in existing.extensions) throw new Error(`Extension "${id}" is also set in capabilities.extensions; drop that entry and set its settings from the extension with ctx.capability`);
+  for (const id2 of ids) if (existing?.extensions !== void 0 && id2 in existing.extensions) throw new Error(`Extension "${id2}" is also set in capabilities.extensions; drop that entry and set its settings from the extension with ctx.capability`);
   if (ids.size === 0) return;
   const state = {
     owned: ids,
@@ -11453,9 +11453,9 @@ function isThenable(value) {
 }
 function uniqueExtensionIds(extensions) {
   const ids = /* @__PURE__ */ new Set();
-  for (const { id } of extensions) {
-    if (ids.has(id)) throw new Error(`Extension "${id}" is listed more than once; pass each extension once`);
-    ids.add(id);
+  for (const { id: id2 } of extensions) {
+    if (ids.has(id2)) throw new Error(`Extension "${id2}" is listed more than once; pass each extension once`);
+    ids.add(id2);
   }
   return ids;
 }
@@ -13678,7 +13678,7 @@ function legacyAdvertisedCapabilities(server2, capabilities) {
   const ids = modernOnly.get(server2);
   if (ids === void 0 || capabilities.extensions === void 0) return capabilities;
   const { extensions, ...rest } = capabilities;
-  const kept = Object.fromEntries(Object.entries(extensions).filter(([id]) => !ids.has(id)));
+  const kept = Object.fromEntries(Object.entries(extensions).filter(([id2]) => !ids.has(id2)));
   return Object.keys(kept).length === 0 ? rest : {
     ...rest,
     extensions: kept
@@ -15633,9 +15633,9 @@ var require_resolve = /* @__PURE__ */ __commonJSMin(((exports) => {
     }
     return count;
   }
-  function getFullPath(resolver, id = "", normalize) {
-    if (normalize !== false) id = normalizeId(id);
-    return _getFullPath(resolver, resolver.parse(id));
+  function getFullPath(resolver, id2 = "", normalize) {
+    if (normalize !== false) id2 = normalizeId(id2);
+    return _getFullPath(resolver, resolver.parse(id2));
   }
   exports.getFullPath = getFullPath;
   function _getFullPath(resolver, p) {
@@ -15643,13 +15643,13 @@ var require_resolve = /* @__PURE__ */ __commonJSMin(((exports) => {
   }
   exports._getFullPath = _getFullPath;
   const TRAILING_SLASH_HASH = /#\/?$/;
-  function normalizeId(id) {
-    return id ? id.replace(TRAILING_SLASH_HASH, "") : "";
+  function normalizeId(id2) {
+    return id2 ? id2.replace(TRAILING_SLASH_HASH, "") : "";
   }
   exports.normalizeId = normalizeId;
-  function resolveUrl(resolver, baseId, id) {
-    id = normalizeId(id);
-    return resolver.resolve(baseId, id);
+  function resolveUrl(resolver, baseId, id2) {
+    id2 = normalizeId(id2);
+    return resolver.resolve(baseId, id2);
   }
   exports.resolveUrl = resolveUrl;
   const ANCHOR = /^[a-z_][-a-z0-9._]*$/i;
@@ -16294,8 +16294,8 @@ var require_compile = /* @__PURE__ */ __commonJSMin(((exports) => {
     const refPath = (0, resolve_1._getFullPath)(this.opts.uriResolver, p);
     let baseId = (0, resolve_1.getFullPath)(this.opts.uriResolver, root.baseId, void 0);
     if (Object.keys(root.schema).length > 0 && refPath === baseId) return getJsonPointer.call(this, p, root);
-    const id = (0, resolve_1.normalizeId)(refPath);
-    const schOrRef = this.refs[id] || this.schemas[id];
+    const id2 = (0, resolve_1.normalizeId)(refPath);
+    const schOrRef = this.refs[id2] || this.schemas[id2];
     if (typeof schOrRef == "string") {
       const sch = resolveSchema.call(this, root, schOrRef);
       if (typeof (sch === null || sch === void 0 ? void 0 : sch.schema) !== "object") return;
@@ -16303,7 +16303,7 @@ var require_compile = /* @__PURE__ */ __commonJSMin(((exports) => {
     }
     if (typeof (schOrRef === null || schOrRef === void 0 ? void 0 : schOrRef.schema) !== "object") return;
     if (!schOrRef.validate) compileSchema.call(this, schOrRef);
-    if (id === (0, resolve_1.normalizeId)(ref)) {
+    if (id2 === (0, resolve_1.normalizeId)(ref)) {
       const { schema } = schOrRef;
       const { schemaId } = this.opts;
       const schId = schema[schemaId];
@@ -17563,13 +17563,13 @@ var require_core$3 = /* @__PURE__ */ __commonJSMin(((exports) => {
         for (const sch of schema) this.addSchema(sch, void 0, _meta, _validateSchema);
         return this;
       }
-      let id;
+      let id2;
       if (typeof schema === "object") {
         const { schemaId } = this.opts;
-        id = schema[schemaId];
-        if (id !== void 0 && typeof id != "string") throw new Error(`schema ${schemaId} must be string`);
+        id2 = schema[schemaId];
+        if (id2 !== void 0 && typeof id2 != "string") throw new Error(`schema ${schemaId} must be string`);
       }
-      key = (0, resolve_1.normalizeId)(key || id);
+      key = (0, resolve_1.normalizeId)(key || id2);
       this._checkUnique(key);
       this.schemas[key] = this._addSchema(schema, _meta, key, _validateSchema, true);
       return this;
@@ -17634,11 +17634,11 @@ var require_core$3 = /* @__PURE__ */ __commonJSMin(((exports) => {
         case "object": {
           const cacheKey = schemaKeyRef;
           this._cache.delete(cacheKey);
-          let id = schemaKeyRef[this.opts.schemaId];
-          if (id) {
-            id = (0, resolve_1.normalizeId)(id);
-            delete this.schemas[id];
-            delete this.refs[id];
+          let id2 = schemaKeyRef[this.opts.schemaId];
+          if (id2) {
+            id2 = (0, resolve_1.normalizeId)(id2);
+            delete this.schemas[id2];
+            delete this.refs[id2];
           }
           return this;
         }
@@ -17730,14 +17730,14 @@ var require_core$3 = /* @__PURE__ */ __commonJSMin(((exports) => {
       }
     }
     _addSchema(schema, meta2, baseId, validateSchema = this.opts.validateSchema, addSchema = this.opts.addUsedSchema) {
-      let id;
+      let id2;
       const { schemaId } = this.opts;
-      if (typeof schema == "object") id = schema[schemaId];
+      if (typeof schema == "object") id2 = schema[schemaId];
       else if (this.opts.jtd) throw new Error("schema must be object");
       else if (typeof schema != "boolean") throw new Error("schema must be object or boolean");
       let sch = this._cache.get(schema);
       if (sch !== void 0) return sch;
-      baseId = (0, resolve_1.normalizeId)(id || baseId);
+      baseId = (0, resolve_1.normalizeId)(id2 || baseId);
       const localRefs = resolve_1.getSchemaRefs.call(this, schema, baseId);
       sch = new compile_1.SchemaEnv({
         schema,
@@ -17754,8 +17754,8 @@ var require_core$3 = /* @__PURE__ */ __commonJSMin(((exports) => {
       if (validateSchema) this.validateSchema(schema, true);
       return sch;
     }
-    _checkUnique(id) {
-      if (this.schemas[id] || this.refs[id]) throw new Error(`schema with key or id "${id}" already exists`);
+    _checkUnique(id2) {
+      if (this.schemas[id2] || this.refs[id2]) throw new Error(`schema with key or id "${id2}" already exists`);
     }
     _compileSchemaEnv(sch) {
       if (sch.meta) this._compileMetaSchema(sch);
@@ -21100,23 +21100,23 @@ function getCompleter(schema) {
 }
 function installServerExtensions(mcp, extensions) {
   const server2 = mcp.server;
-  installExtensions(server2, extensions, server2.getCapabilities(), (capabilities) => server2.registerCapabilities(capabilities), (id, installed) => contextFor(mcp, id, installed));
+  installExtensions(server2, extensions, server2.getCapabilities(), (capabilities) => server2.registerCapabilities(capabilities), (id2, installed) => contextFor(mcp, id2, installed));
 }
-function contextFor(mcp, id, installed) {
+function contextFor(mcp, id2, installed) {
   const server2 = mcp.server;
   return {
     mcp,
     capability(settings) {
-      writeExtensionCapability(server2, id, settings, (capabilities) => server2.registerCapabilities(capabilities));
+      writeExtensionCapability(server2, id2, settings, (capabilities) => server2.registerCapabilities(capabilities));
     },
     require(extensionId) {
-      requireExtension("server", installed, id, extensionId);
+      requireExtension("server", installed, id2, extensionId);
     },
     use(method, middleware) {
       useAsExtension(server2, method, middleware);
     },
     setRequestHandler(name, schemas, handler) {
-      setExtensionRequestHandler(server2, id, name, schemas, handler);
+      setExtensionRequestHandler(server2, id2, name, schemas, handler);
     }
   };
 }
@@ -21750,7 +21750,7 @@ var Server = class extends Protocol {
       if (hasPreviousToolUse) {
         const toolUseIds = new Set(previousContent.filter((c) => c.type === "tool_use").map((c) => c.id));
         const toolResultIds = new Set(lastContent.filter((c) => c.type === "tool_result").map((c) => c.toolUseId));
-        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id) => toolResultIds.has(id))) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "ids of tool_result blocks and tool_use blocks from previous message do not match");
+        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id2) => toolResultIds.has(id2))) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "ids of tool_result blocks and tool_use blocks from previous message do not match");
       }
     }
     const hasTools = Boolean(params.tools || params.toolChoice);
@@ -22724,6 +22724,11 @@ var EventCollector = class {
   /** Steps the model has finished: proof that it is answering. */
   stepsFinished = 0;
   lastTool;
+  /** Milliseconds from the start of the run to the model's first finished step: how fast it answers. */
+  firstStepMs;
+  startedAt = Date.now();
+  /** The type opencode gave the last error, such as "provider.free-limit". */
+  lastErrorType;
   /** Times opencode retried a failing provider call, and the last reason it gave. */
   retries = 0;
   lastRetryError;
@@ -22741,9 +22746,9 @@ var EventCollector = class {
     const part = ev.part ?? {};
     switch (ev.type) {
       case "text": {
-        const id = typeof part.id === "string" ? part.id : `anon-${this.anon++}`;
-        if (!this.parts.has(id)) this.order.push(id);
-        this.parts.set(id, (this.parts.get(id) ?? "") + (typeof part.text === "string" ? part.text : ""));
+        const id2 = typeof part.id === "string" ? part.id : `anon-${this.anon++}`;
+        if (!this.parts.has(id2)) this.order.push(id2);
+        this.parts.set(id2, (this.parts.get(id2) ?? "") + (typeof part.text === "string" ? part.text : ""));
         break;
       }
       case "step_start":
@@ -22757,6 +22762,7 @@ var EventCollector = class {
       }
       case "step_finish": {
         this.stepsFinished++;
+        this.firstStepMs ??= Date.now() - this.startedAt;
         this.cost += num(part.cost);
         const t = part.tokens ?? {};
         this.tokens.input += num(t.input);
@@ -22768,6 +22774,7 @@ var EventCollector = class {
       }
       case "error":
         this.errors.push(errorMessage(ev.error));
+        if (typeof ev.error?.type === "string") this.lastErrorType = ev.error.type;
         break;
       case "retry":
         this.retries++;
@@ -22779,7 +22786,7 @@ var EventCollector = class {
     return typeof ev.type === "string" ? ev.type : void 0;
   }
   get texts() {
-    return this.order.map((id) => this.parts.get(id) ?? "").filter((t) => t.trim().length > 0);
+    return this.order.map((id2) => this.parts.get(id2) ?? "").filter((t) => t.trim().length > 0);
   }
 };
 async function isExecutable(p) {
@@ -22862,11 +22869,13 @@ var BASE_CONFIG = {
       description: "Answer a question with no tools",
       mode: "primary",
       prompt: "Answer the question directly and concisely. Do not use tools. If asked for JSON, return only valid JSON with no code fences.",
+      // `read` stays on although the agent is told not to use tools: OpenCode's free models refuse a
+      // request that carries no tools at all ("Free usage limit reached"). The scratch directory
+      // it runs in is empty and reads outside it are denied, so there is nothing to read.
       tools: {
         write: false,
         edit: false,
         bash: false,
-        read: false,
         grep: false,
         glob: false,
         list: false,
@@ -22886,21 +22895,28 @@ var BASE_CONFIG = {
     }
   }
 };
-var PLACEHOLDER_KEY = "proxy-injected";
-async function prepareConfig() {
+var NO_KEY_HELP = "No OpenCode API key is set, and the paid models (tiers flash, code and pro) need one. Set the plugin's API key option (/plugin configure opencode-bridge) or the OPENCODE_API_KEY environment variable. In a Claude Code cloud session, set it as an environment variable on the environment. The free tier works without a key.";
+function apiKey() {
+  return process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || void 0;
+}
+async function prepareConfig(useKey) {
   const config2 = structuredClone(BASE_CONFIG);
-  const real = process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || "";
-  const key = real || PLACEHOLDER_KEY;
-  const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-  config2.provider = { "opencode-go": keyRef, opencode: keyRef };
-  const env = { OC_BRIDGE_EFFECTIVE_KEY: key, OPENCODE_API_KEY: key };
+  const key = useKey ? apiKey() : void 0;
+  const env = {};
+  if (key) {
+    const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
+    config2.provider = { "opencode-go": keyRef, opencode: keyRef };
+    env.OC_BRIDGE_EFFECTIVE_KEY = key;
+    env.OPENCODE_API_KEY = key;
+  }
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, "opencode.runtime.json");
+  const file = path.join(dir, `opencode.${key ? "keyed" : "keyless"}.json`);
   await fs.writeFile(file, JSON.stringify(config2, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env, realKey: Boolean(real) };
+  return { env, unset: key ? [] : ["OPENCODE_API_KEY", "OC_BRIDGE_API_KEY", "OC_BRIDGE_EFFECTIVE_KEY"] };
 }
+var LIMIT_TYPE = /limit|go-active|quota/i;
 function runOpencode(opts) {
   return new Promise((resolve) => {
     const collector = opts.collector ?? new EventCollector();
@@ -22934,6 +22950,9 @@ function runOpencode(opts) {
     };
     rl.on("line", (line) => {
       const type = collector.handle(line);
+      if (type === "error" && collector.lastErrorType && LIMIT_TYPE.test(collector.lastErrorType)) {
+        limitHit(collector.errors.at(-1) ?? collector.lastErrorType);
+      }
       if (type === "retry") {
         const said = collector.lastRetryError ?? "";
         if (opts.abortOnLog && opts.abortOnLog.test(`level=ERROR retry ${said}`)) limitHit(said);
@@ -22993,9 +23012,9 @@ function explainError(msg) {
   if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
     return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return `OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
+    return `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
-    return "This session can't reach opencode.ai. Add a network secret (or an allowed domain) for opencode.ai on the cloud environment.";
+    return "This session can't reach opencode.ai. In a cloud session, allow the opencode.ai domain in the environment's network settings.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
     return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;
@@ -23149,14 +23168,97 @@ function liveCatalog() {
 }
 function lookup(catalog, model) {
   const [provider, ...rest] = model.split("/");
-  const id = rest.join("/");
-  if (provider === "opencode") return catalog.opencode.get(id);
-  if (provider === "opencode-go") return catalog.go.get(id);
+  const id2 = rest.join("/");
+  if (provider === "opencode") return catalog.opencode.get(id2);
+  if (provider === "opencode-go") return catalog.go.get(id2);
   return void 0;
 }
 function covers(catalog, model) {
   const provider = model.split("/")[0];
   return provider === "opencode" && catalog.opencode.size > 0 || provider === "opencode-go" && catalog.go.size > 0;
+}
+
+// src/health.ts
+var RUNG_NAMES = ["keyless", "key"];
+var baseMs = () => Number(process.env.OC_COOLDOWN_SECONDS ?? 60) * 1e3;
+var slowMs = () => Number(process.env.OC_SLOW_SECONDS ?? 45) * 1e3;
+var backoff = (streak) => Math.min(baseMs() * 2 ** Math.max(0, streak - 1), Math.max(10 * 6e4, baseMs()));
+var routes = /* @__PURE__ */ new Map();
+var id = (model, access) => `${model}|${access}`;
+function routeOf(model, access) {
+  const k = id(model, access);
+  let r = routes.get(k);
+  if (!r) routes.set(k, r = { ok: 0, failed: 0, limited: 0, streak: 0, blockedUntil: 0, slowUntil: 0 });
+  return r;
+}
+var ways = {
+  keyless: { streak: 0, until: 0 },
+  key: { streak: 0, until: 0 }
+};
+function startRung(hasKey) {
+  const now = Date.now();
+  if (ways.keyless.until <= now) return 0;
+  return hasKey && ways.key.until <= now ? 1 : 2;
+}
+function giveUp(rung, hasKey) {
+  if (rung === 2) return 2;
+  const way = ways[RUNG_NAMES[rung]];
+  way.streak++;
+  way.until = Date.now() + backoff(way.streak);
+  return rung === 0 && hasKey && ways.key.until <= Date.now() ? 1 : 2;
+}
+function recordRun(model, access, free, outcome, detail = {}) {
+  const r = routeOf(model, access);
+  const now = Date.now();
+  if (outcome === "ok") {
+    r.ok++;
+    r.streak = 0;
+    r.blockedUntil = 0;
+    if (free) ways[access].streak = 0;
+    if (detail.firstStepMs !== void 0) {
+      r.avgFirstStepMs = r.avgFirstStepMs === void 0 ? detail.firstStepMs : 0.7 * r.avgFirstStepMs + 0.3 * detail.firstStepMs;
+      r.slowUntil = detail.firstStepMs > slowMs() ? now + baseMs() : 0;
+    }
+    return;
+  }
+  if (outcome === "limited") r.limited++;
+  else r.failed++;
+  if (outcome === "limited" && free) return;
+  r.streak++;
+  r.blockedUntil = now + backoff(r.streak);
+  if (detail.error) r.lastError = detail.error.slice(0, 160);
+}
+function orderModels(models, accessFor, keepFirst) {
+  const now = Date.now();
+  const rank = (m) => {
+    const r = routes.get(id(m, accessFor(m)));
+    return r ? (r.blockedUntil > now ? 2 : 0) + (r.slowUntil > now ? 1 : 0) : 0;
+  };
+  const head = keepFirst ? models.slice(0, 1) : [];
+  const rest = models.slice(head.length).map((m, i) => ({ m, i })).sort((a, b) => rank(a.m) - rank(b.m) || a.i - b.i).map((x) => x.m);
+  return [...head, ...rest];
+}
+function routeHealth() {
+  const now = Date.now();
+  const secs = (ms) => Math.ceil(ms / 1e3);
+  return {
+    free_access: Object.fromEntries(
+      Object.keys(ways).map((a) => [a, ways[a].until > now ? `limited, tried again in ${secs(ways[a].until - now)}s` : "ok"])
+    ),
+    routes: [...routes].map(([k, r]) => {
+      const [model, access] = k.split("|");
+      return {
+        model,
+        access,
+        ok: r.ok,
+        failed: r.failed,
+        limited: r.limited,
+        avg_first_step_s: r.avgFirstStepMs === void 0 ? null : Math.round(r.avgFirstStepMs / 100) / 10,
+        state: r.blockedUntil > now ? `cooling down for ${secs(r.blockedUntil - now)}s` : r.slowUntil > now ? "slow" : "ok",
+        ...r.lastError ? { last_error: r.lastError } : {}
+      };
+    })
+  };
 }
 
 // src/tools.ts
@@ -23220,22 +23322,31 @@ async function runWithFallback(opts) {
   let cost = 0;
   let r;
   let model = opts.models[0];
-  let freeLimited = false;
-  for (let i = 0; i < opts.models.length; i++) {
-    model = opts.models[i];
-    const free = isFreeModel(model);
-    if (free && freeLimited) {
-      attempts.push({ model, outcome: "skipped", seconds: 0, error: "OpenCode's free usage limit was reached on an earlier try" });
+  let ran = false;
+  let rung = startRung(Boolean(apiKey()));
+  const accessFor = (m) => isFreeModel(m) && rung < 2 ? RUNG_NAMES[rung] : "key";
+  const chain = orderModels(opts.models, accessFor, Boolean(opts.keepFirst));
+  for (let i = 0; i < chain.length; i++) {
+    const free = isFreeModel(chain[i]);
+    if (free && rung === 2) {
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${apiKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
       continue;
     }
-    if (i > 0) await opts.beforeRetry?.();
+    if (!free && !apiKey()) {
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: "No OpenCode API key is set" });
+      continue;
+    }
+    model = chain[i];
+    const useKey = !free || rung === 1;
+    if (ran) await opts.beforeRetry?.();
+    ran = true;
     const collector = new EventCollector();
     if (opts.progress) {
       Object.assign(opts.progress, { phase: "running", model, attempt: i + 1, collector, attemptStartedAt: Date.now() });
     }
     const started = Date.now();
     const remaining = Math.max(1e3, deadline - started);
-    const { env } = await prepareConfig();
+    const { env, unset } = await prepareConfig(useKey);
     const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(1e4, remaining / 2));
     r = await runOpencode({
       bin,
@@ -23244,6 +23355,7 @@ async function runWithFallback(opts) {
       args: [...opts.args(model), "--standalone", "--archived", "--print-logs", "--log-level", "info"],
       cwd: opts.cwd,
       env,
+      unset,
       input: opts.input,
       timeoutMs: remaining,
       collector,
@@ -23253,23 +23365,30 @@ async function runWithFallback(opts) {
     for (const k of Object.keys(total)) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure2(r);
+    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
+    const access = free ? RUNG_NAMES[rung] : "key";
+    if (!err) recordRun(model, access, free, "ok", { firstStepMs: collector.firstStepMs });
+    else if (r.limited) recordRun(model, access, free, "limited", { error: err });
+    else if (!didWork) recordRun(model, access, free, "failed", { error: err });
     const hints = err && !r.limited ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
+      ...free ? { access } : {},
       outcome: r.limited ? "limited" : r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1e3),
       ...err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}
     });
     if (!err) break;
-    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
     if (didWork || Date.now() >= deadline - 5e3) break;
     if (r.limited) {
       if (!free) break;
-      freeLimited = true;
+      rung = giveUp(rung, Boolean(apiKey()));
+      if (rung < 2) chain.splice(i, 0, chain[i]);
       continue;
     }
     if (!retryable(r)) break;
   }
+  if (!r) throw new PolicyError(NO_KEY_HELP);
   return { r: { ...r, tokens: total, cost }, model, attempts };
 }
 var LIMIT_LOG = /(?=.*(level=(ERROR|WARN)|retry|status[=: ]*429))(?=.*(free[^\n]{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|quota))/i;
@@ -23306,7 +23425,8 @@ async function ocAsk(input, cwd = process.cwd(), progress) {
       // A plain question should start answering within a minute.
       stallMs: Number(process.env.OC_ASK_STALL_SECONDS ?? 60) * 1e3,
       progress,
-      skipped: chain.skipped
+      skipped: chain.skipped,
+      keepFirst: Boolean(input.model)
     });
     const err = failure2(r);
     return {
@@ -23504,6 +23624,7 @@ When you're done, this command must pass: ${input.verify}` : input.task;
       budgetMs: Math.min((input.timeout_s ?? Infinity) * 1e3, maxTaskMs(repoCfg)),
       progress,
       skipped: chain.skipped,
+      keepFirst: Boolean(input.model),
       // A model that failed before doing work may still have left a stray file: start the next one clean.
       beforeRetry: async () => {
         await git(workRoot, ["reset", "-q", "--hard", startHead]);
@@ -23746,8 +23867,8 @@ function startJob(kind, run) {
   jobs.set(job.id, job);
   return job;
 }
-function getJob(id) {
-  return jobs.get(id);
+function getJob(id2) {
+  return jobs.get(id2);
 }
 async function waitFor(job, seconds) {
   if (job.done) return true;
@@ -23789,7 +23910,7 @@ function runningResult(job) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.3.0" });
+var server = new McpServer({ name: "opencode-bridge", version: "0.3.1" });
 var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
   "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
 );
@@ -23904,17 +24025,18 @@ server.registerTool(
   "oc_stats",
   {
     title: "Show OpenCode Bridge savings",
-    description: "Totals for delegations so far: what they cost on OpenCode, and an estimate of the Claude tokens they saved after the cost of handing off. scope 'session' covers this Claude Code session, 'all' everything in this machine's log.",
+    description: "Totals for delegations so far: what they cost on OpenCode, and an estimate of the Claude tokens they saved after the cost of handing off. Also shows which model and key routes have been working and how fast, and which are cooling down after failures. scope 'session' covers this Claude Code session, 'all' everything in this machine's log.",
     inputSchema: object({
       scope: _enum(["session", "all"]).optional().describe("Default 'session'"),
       since_days: number2().positive().optional().describe("Only count the last this many days")
     }),
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
-  async ({ scope, since_days }) => asResult(await stats(scope ?? "session", since_days))
+  async ({ scope, since_days }) => asResult({ ...await stats(scope ?? "session", since_days), ...routeHealth() })
 );
 async function main() {
   await server.connect(new StdioServerTransport());
+  if (!apiKey()) console.error("[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY.");
   ensureOpencode((m) => console.error(`[opencode-bridge] ${m}`)).then(
     (bin) => console.error(`[opencode-bridge] using ${bin} (pinned install version ${OPENCODE_VERSION})`),
     (err) => console.error(`[opencode-bridge] opencode not ready yet: ${err?.message ?? err}`)

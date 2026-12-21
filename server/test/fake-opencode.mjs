@@ -11,7 +11,12 @@ const listed = (v) => (v ?? "").split(",").includes(model);
 const msg = fs.readFileSync(0, "utf8");
 const sid = "ses_fake123";
 const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
-const keyed = Boolean(process.env.OPENCODE_API_KEY) && process.env.OPENCODE_API_KEY !== "proxy-injected";
+const keyed = Boolean(process.env.OPENCODE_API_KEY);
+const isFree = model.startsWith("opencode/");
+// OpenCode's free models refuse a request that carries no tools. The agent's tools map is the stand-in's view of that.
+let noTools = false;
+try { noTools = JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG, "utf8")).agent?.[agent]?.tools?.read === false; } catch {}
+const limitLog = () => process.stderr.write(`timestamp=2026-12-21T06:50:00Z level=ERROR run=x message="stream error" providerID=opencode modelID=${model} error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway"\n`);
 if (args.includes("--dir")) { console.error("error: unknown flag --dir"); process.exit(2); }
 if (listed(process.env.FAKE_RETRY_MODELS)) {
   // 2.x: opencode retries a failing provider call and reports each try as a retry event.
@@ -19,8 +24,16 @@ if (listed(process.env.FAKE_RETRY_MODELS)) {
   let n = 0;
   const msg = process.env.FAKE_RETRY_MESSAGE ?? "ERR_PROXY_TUNNEL: Proxy refused to open a tunnel: 403 Forbidden";
   setInterval(() => emit("retry", { attempt: ++n, error: { type: "provider.transport", message: msg } }), 200);
+} else if (isFree && noTools) {
+  limitLog();
+  setTimeout(() => {}, 60000);
+} else if (listed(process.env.FAKE_GO_ACTIVE_MODELS) && keyed) {
+  // A Go key on a free model: OpenCode names the refusal in an error event.
+  emit("step_start", { part: { id: "p0", type: "step-start" } });
+  emit("error", { error: { type: "provider.go-active", message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.", status: 429 } });
+  setTimeout(() => {}, 60000);
 } else if (listed(process.env.FAKE_LIMIT_MODELS) && (!keyed || process.env.FAKE_LIMIT_ALL === "1")) {
-  process.stderr.write(`timestamp=2026-12-21T06:50:00Z level=ERROR run=x message="stream error" providerID=opencode modelID=${model} error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway"\n`);
+  limitLog();
   setTimeout(() => {}, 60000);
 } else if (listed(process.env.FAKE_STALL_MODELS)) {
   if (agent === "build") fs.writeFileSync("partial.txt", "half done\n");
@@ -37,6 +50,7 @@ if (listed(process.env.FAKE_RETRY_MODELS)) {
   process.exit(0);
 } else {
 if (process.env.FAKE_FAIL === "auth") { emit("error", { error: { name: "APIError", data: { message: "401 Unauthorized: invalid api key" } } }); process.exit(0); }
+if (listed(process.env.FAKE_SLOW_MODELS)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_SLOW_MS ?? 1500));
 if (process.env.FAKE_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_DELAY_MS));
 if (process.env.FAKE_SLEEP) { setTimeout(() => {}, 60000); }
 else {

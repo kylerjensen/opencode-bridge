@@ -4,11 +4,12 @@ import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod";
 import { ocAsk, ocCode, type Progress } from "./tools.js";
 import { PolicyError } from "./policy.js";
-import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
+import { apiKey, ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
 import { record, runSavings, stats } from "./usage.js";
+import { routeHealth } from "./health.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.3.0" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.3.1" });
 
 const tier = z
   .enum(["free", "flash", "code", "pro"])
@@ -176,6 +177,7 @@ server.registerTool(
     title: "Show OpenCode Bridge savings",
     description:
       "Totals for delegations so far: what they cost on OpenCode, and an estimate of the Claude tokens they saved after the cost of handing off. " +
+      "Also shows which model and key routes have been working and how fast, and which are cooling down after failures. " +
       "scope 'session' covers this Claude Code session, 'all' everything in this machine's log.",
     inputSchema: z.object({
       scope: z.enum(["session", "all"]).optional().describe("Default 'session'"),
@@ -183,11 +185,12 @@ server.registerTool(
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
-  async ({ scope, since_days }) => asResult(await stats(scope ?? "session", since_days)),
+  async ({ scope, since_days }) => asResult({ ...(await stats(scope ?? "session", since_days)), ...routeHealth() }),
 );
 
 async function main() {
   await server.connect(new StdioServerTransport());
+  if (!apiKey()) console.error("[opencode-bridge] no OpenCode API key set: only the free tier will work. Set the plugin's API key option or OPENCODE_API_KEY.");
   // Warm up: find or install opencode in the background so the first call is fast.
   ensureOpencode((m) => console.error(`[opencode-bridge] ${m}`)).then(
     (bin) => console.error(`[opencode-bridge] using ${bin} (pinned install version ${OPENCODE_VERSION})`),

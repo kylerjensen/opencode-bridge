@@ -39,6 +39,9 @@ async function withServer(cwd, extraEnv, fn) {
   delete env.OPENCODE_API_KEY;
   delete env.OC_BRIDGE_API_KEY;
   delete env.OC_BRIDGE_REQUIRE_OPTIN;
+  // Paid tiers need a key, so most tests run with one. A test for "no key" passes OPENCODE_API_KEY: "".
+  env.OPENCODE_API_KEY = "sk-test-default-key";
+  env.OC_COOLDOWN_SECONDS = "0";
   Object.assign(env, extraEnv);
   const child = spawn("node", [SERVER], { cwd, env, stdio: ["pipe", "pipe", "ignore"] });
   const rl = createInterface({ input: child.stdout });
@@ -172,17 +175,32 @@ test("the key goes to opencode by env var and is never written to disk", async (
   });
 });
 
-test("with no key set, OPENCODE_API_KEY gets a stand-in value", async () => {
+test("with no key set, opencode gets no key at all, not a made-up one", async () => {
   const log = path.join(tmp("ocb-log-"), "log.jsonl");
-  await withServer(os.tmpdir(), { FAKE_LOG: log }, async ({ call }) => {
-    await call("oc_ask", { prompt: "hi" });
+  await withServer(os.tmpdir(), { FAKE_LOG: log, OPENCODE_API_KEY: "" }, async ({ call }) => {
+    const r = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(r.status, "ok");
   });
   const entry = readLog(log).at(-1);
-  assert.equal(entry.envKey, "proxy-injected");
-  assert.equal(entry.key, "proxy-injected");
+  assert.equal(entry.envKey, null);
+  assert.equal(entry.key, null);
+  assert.equal(JSON.parse(entry.cfgText).provider, undefined, "no key reference in the config");
 });
 
-test("a real key in the plugin's setting wins over the stand-in and over OPENCODE_API_KEY", async () => {
+test("a paid tier with no key fails at once with how to set one, and never starts opencode", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(os.tmpdir(), { FAKE_LOG: log, OPENCODE_API_KEY: "" }, async ({ call }) => {
+    for (const tier of ["flash", "code", "pro"]) {
+      const r = await call("oc_ask", { prompt: "hi", tier });
+      assert.equal(r.isError, true, tier);
+      assert.match(r.content[0].text, /No OpenCode API key is set/);
+      assert.match(r.content[0].text, /OPENCODE_API_KEY/);
+    }
+  });
+  assert.ok(!fs.existsSync(log), "opencode was never run");
+});
+
+test("a real key in the plugin's setting wins over OPENCODE_API_KEY", async () => {
   const log = path.join(tmp("ocb-log-"), "log.jsonl");
   await withServer(os.tmpdir(), { FAKE_LOG: log, OC_BRIDGE_API_KEY: "sk-setting-1", OPENCODE_API_KEY: "sk-env-2" }, async ({ call }) => {
     await call("oc_ask", { prompt: "hi" });
@@ -205,6 +223,7 @@ test("runs use opencode 2.x flags: no --dir, a private server, archived sessions
   assert.equal(entry.args[entry.args.indexOf("--log-level") + 1], "info");
   const ask = JSON.parse(entry.cfgText).agent.ask.tools;
   for (const t of ["shell", "execute", "question", "subagent"]) assert.equal(ask[t], false, t);
+  assert.notEqual(ask.read, false, "free models refuse a request with no tools at all");
 });
 
 test("a usage limit reported in a retry event stops the try at once", async () => {
@@ -221,15 +240,6 @@ test("endless retries count as a stall, with opencode's reason", async () => {
     const s = (await call("oc_ask", { prompt: "hi", fallback: false })).structuredContent;
     assert.equal(s.attempts[0].outcome, "stalled");
     assert.match(s.attempts[0].error, /kept retrying.*can't reach opencode\.ai/);
-  });
-});
-
-test("cloud sessions with no key use a placeholder for the network secret", async () => {
-  const log = path.join(tmp("ocb-log-"), "log.jsonl");
-  await withServer(os.tmpdir(), { CLAUDE_CODE_REMOTE: "true", FAKE_LOG: log }, async ({ call }) => {
-    await call("oc_ask", { prompt: "hi" });
-    const entry = JSON.parse(fs.readFileSync(log, "utf8").trim().split("\n").at(-1));
-    assert.equal(entry.key, "proxy-injected");
   });
 });
 
@@ -573,15 +583,21 @@ test("runs with no change or a failed check save nothing", async () => {
   });
 });
 
-test("the key goes to free models too", async () => {
+test("free models go out keyless first, and paid ones get the key", async () => {
   const repo = makeRepo();
   const log = path.join(tmp("ocb-log-"), "calls.jsonl");
   await withServer(repo, { FAKE_LOG: log, OPENCODE_API_KEY: "sk-test-key-123456" }, async ({ call }) => {
-    await call("oc_ask", { prompt: "a", tier: "free" });
+    const free = (await call("oc_ask", { prompt: "a", tier: "free" })).structuredContent;
+    assert.equal(free.status, "ok");
+    assert.equal(free.attempts[0].access, "keyless");
+    await call("oc_ask", { prompt: "b", tier: "flash" });
   });
-  const [free] = readLog(log);
-  assert.equal(free.envKey, "sk-test-key-123456");
-  assert.ok(JSON.parse(free.cfgText).provider.opencode, "the Zen provider gets the key");
+  const [free, paid] = readLog(log);
+  assert.equal(free.envKey, null, "no key reaches a keyless run");
+  assert.equal(free.key, null);
+  assert.equal(JSON.parse(free.cfgText).provider, undefined);
+  assert.equal(paid.envKey, "sk-test-key-123456");
+  assert.ok(JSON.parse(paid.cfgText).provider["opencode-go"], "the Go provider gets the key");
 });
 
 test("a free model that never answers hands over in time to the next one", async () => {
@@ -605,21 +621,123 @@ test("a failed try carries opencode's own log lines, with keys masked", async ()
   });
 });
 
-const FREE_CHAIN = "opencode/deepseek-v4.1-flash-free,opencode/hy4-flash-free,opencode/mimo-v2.6-flash-free";
+const DEEPSEEK = "opencode/deepseek-v4.1-flash-free";
+const ALL_FREE = [DEEPSEEK, "opencode/hy4-flash-free", "opencode/mimo-v2.6-flash-free", "opencode/nemotron-3.5-lightning-free", "opencode/iceman-free"].join(",");
 
-test("a free usage limit stops the try at once and skips the other free models", async () => {
+test("a keyless free model that is limited gets one more try with the key", async () => {
   const repo = makeRepo();
-  await withServer(repo, { OPENCODE_API_KEY: "sk-test-key-123456", FAKE_LIMIT_MODELS: FREE_CHAIN, FAKE_LIMIT_ALL: "1" }, async ({ call }) => {
+  const log = path.join(tmp("ocb-log-"), "calls.jsonl");
+  await withServer(repo, { FAKE_LOG: log, FAKE_LIMIT_MODELS: DEEPSEEK }, async ({ call }) => {
     const started = Date.now();
     const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
     assert.ok(Date.now() - started < 15000, "no minute-long wait on a limit");
-    assert.equal(s.model, "opencode-go/glm-5.3-flash");
-    const outcomes = s.attempts.map((a) => a.outcome);
-    assert.equal(outcomes[0], "limited");
-    assert.ok(outcomes.slice(1, -1).every((o) => o === "skipped"));
-    assert.equal(outcomes.at(-1), "ok");
+    assert.equal(s.status, "ok");
+    assert.equal(s.model, DEEPSEEK);
+    assert.deepEqual(s.attempts.map((a) => `${a.outcome}/${a.access}`), ["limited/keyless", "ok/key"]);
     assert.match(s.attempts[0].error, /Free usage limit reached/);
     assert.ok(!s.attempts[0].error.includes("https://"), "links from the log are left out");
   });
+  const [keyless, keyed] = readLog(log);
+  assert.equal(keyless.envKey, null);
+  assert.equal(keyed.envKey, "sk-test-default-key");
 });
 
+test("when keyless and keyed are both limited, the free models are skipped and the paid tier runs", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LIMIT_MODELS: ALL_FREE, FAKE_LIMIT_ALL: "1" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.model, "opencode-go/glm-5.3-flash");
+    assert.deepEqual(
+      s.attempts.map((a) => a.outcome),
+      ["limited", "limited", "skipped", "skipped", "skipped", "skipped", "ok"],
+    );
+    assert.deepEqual(s.attempts.slice(0, 2).map((a) => a.access), ["keyless", "key"]);
+  });
+});
+
+test("a Go key refused on a free model (provider.go-active) counts as a limit and falls to the paid tier", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LIMIT_MODELS: DEEPSEEK, FAKE_GO_ACTIVE_MODELS: DEEPSEEK }, async ({ call }) => {
+    const started = Date.now();
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.ok(Date.now() - started < 15000);
+    assert.equal(s.status, "ok");
+    assert.equal(s.model, "opencode-go/glm-5.3-flash");
+    assert.equal(s.attempts[1].outcome, "limited");
+    assert.match(s.attempts[1].error, /Go is active/);
+  });
+});
+
+test("with no key there is no keyed try: a limited keyless model ends the free tier", async () => {
+  await withServer(os.tmpdir(), { OPENCODE_API_KEY: "", FAKE_LIMIT_MODELS: ALL_FREE }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.status, "error");
+    assert.deepEqual(s.attempts.map((a) => a.outcome), ["limited", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+    assert.match(s.attempts[1].error, /no key is set to try/);
+    assert.match(s.attempts.at(-1).error, /No OpenCode API key/);
+  });
+});
+
+test("a refused rung is remembered for the cooldown, then keyless is tried again", async () => {
+  const repo = makeRepo();
+  const log = path.join(tmp("ocb-log-"), "calls.jsonl");
+  await withServer(repo, { FAKE_LOG: log, FAKE_LIMIT_MODELS: DEEPSEEK, OC_COOLDOWN_SECONDS: "3" }, async ({ call }) => {
+    await call("oc_ask", { prompt: "one", tier: "free" });
+    const second = (await call("oc_ask", { prompt: "two", tier: "free" })).structuredContent;
+    assert.deepEqual(second.attempts.map((a) => a.access), ["key"], "starts on the key while keyless is cooling down");
+    await new Promise((r) => setTimeout(r, 3200));
+    const third = (await call("oc_ask", { prompt: "three", tier: "free" })).structuredContent;
+    assert.equal(third.attempts[0].access, "keyless", "keyless is tried again after the cooldown");
+  });
+});
+
+test("a paid plan's limit does not try more paid models", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LIMIT_MODELS: "opencode-go/glm-5.3-flash", FAKE_LIMIT_ALL: "1" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "flash" })).structuredContent;
+    assert.equal(s.status, "error");
+    assert.deepEqual(s.attempts.map((a) => a.outcome), ["limited"]);
+  });
+});
+
+const GLM = "opencode-go/glm-5.3-flash";
+const DS_FLASH = "opencode-go/deepseek-v4.1-flash";
+
+test("a route that fails goes to the back of the line for a cooldown", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_FAIL_MODELS: GLM, OC_COOLDOWN_SECONDS: "60" }, async ({ call }) => {
+    const first = (await call("oc_ask", { prompt: "one", tier: "flash" })).structuredContent;
+    assert.deepEqual(first.attempts.map((a) => `${a.model}:${a.outcome}`), [`${GLM}:error`, `${DS_FLASH}:ok`]);
+    const second = (await call("oc_ask", { prompt: "two", tier: "flash" })).structuredContent;
+    assert.deepEqual(second.attempts.map((a) => `${a.model}:${a.outcome}`), [`${DS_FLASH}:ok`], "the failing model isn't tried first again");
+    const named = (await call("oc_ask", { prompt: "three", model: GLM })).structuredContent;
+    assert.equal(named.attempts[0].model, GLM, "a model the caller names stays first");
+  });
+});
+
+test("a route that answers slowly is demoted, and oc_stats shows how each route is doing", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_SLOW_MODELS: GLM, FAKE_SLOW_MS: "1500", OC_SLOW_SECONDS: "0.5", OC_COOLDOWN_SECONDS: "60" }, async ({ call }) => {
+    const first = (await call("oc_ask", { prompt: "one", tier: "flash" })).structuredContent;
+    assert.equal(first.model, GLM);
+    const second = (await call("oc_ask", { prompt: "two", tier: "flash" })).structuredContent;
+    assert.equal(second.model, DS_FLASH, "the slow model is passed over");
+    const stats = (await call("oc_stats", {})).structuredContent;
+    const slow = stats.routes.find((r) => r.model === GLM);
+    assert.equal(slow.state, "slow");
+    assert.ok(slow.avg_first_step_s >= 1.4, `average first step was ${slow.avg_first_step_s}s`);
+    assert.equal(stats.routes.find((r) => r.model === DS_FLASH).state, "ok");
+    assert.equal(stats.free_access.keyless, "ok");
+  });
+});
+
+test("oc_stats says which way into the free models is cooling down", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LIMIT_MODELS: ALL_FREE, FAKE_LIMIT_ALL: "1", OC_COOLDOWN_SECONDS: "60" }, async ({ call }) => {
+    await call("oc_ask", { prompt: "hi", tier: "free" });
+    const stats = (await call("oc_stats", {})).structuredContent;
+    assert.match(stats.free_access.keyless, /limited, tried again in \d+s/);
+    assert.match(stats.free_access.key, /limited/);
+    assert.ok(stats.routes.some((r) => r.model === GLM && r.state === "ok"));
+  });
+});

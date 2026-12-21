@@ -1,7 +1,7 @@
 {
   "name": "opencode-bridge",
   "displayName": "OpenCode Bridge",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Lets Claude hand questions and coding tasks to cheaper OpenCode models (OpenCode Go or Zen), to save Claude usage.",
   "author": {
     "name": "kylerjensen",
@@ -26,8 +26,8 @@
   "userConfig": {
     "opencode_api_key": {
       "type": "string",
-      "title": "OpenCode API key (optional)",
-      "description": "An OpenCode Go or Zen API key. Use a dedicated key for this plugin. Leave empty in a Claude Code cloud session that has a network secret for opencode.ai, or if OPENCODE_API_KEY is already set.",
+      "title": "OpenCode API key",
+      "description": "An OpenCode Go or Zen API key. Needed for the paid tiers (flash, code, pro); the free tier works without one. Use a dedicated key for this plugin. Leave empty if OPENCODE_API_KEY is already set in the environment, as in a Claude Code cloud session.",
       "sensitive": true,
       "required": false,
       "default": ""
