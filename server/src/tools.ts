@@ -33,6 +33,7 @@ function usage(model: string, r: RunResult): Usage {
 }
 
 function failure(r: RunResult): string | undefined {
+  if (r.limited) return `OpenCode reported a usage or rate limit: ${r.limited}`;
   if (r.stalled) return "The model didn't start answering.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
@@ -55,7 +56,7 @@ export interface Progress {
 
 export interface Attempt {
   model: string;
-  outcome: "ok" | "error" | "stalled" | "timeout" | "skipped";
+  outcome: "ok" | "error" | "stalled" | "timeout" | "limited" | "skipped";
   seconds: number;
   error?: string;
 }
@@ -121,8 +122,15 @@ async function runWithFallback(opts: {
   let cost = 0;
   let r: RunResult | undefined;
   let model = opts.models[0];
+  // OpenCode's free allowance covers every free model, so once it's used up the rest are skipped.
+  let freeLimited = false;
   for (let i = 0; i < opts.models.length; i++) {
     model = opts.models[i];
+    const free = isFreeModel(model);
+    if (free && freeLimited) {
+      attempts.push({ model, outcome: "skipped", seconds: 0, error: "OpenCode's free usage limit was reached on an earlier try" });
+      continue;
+    }
     if (i > 0) await opts.beforeRetry?.();
     const collector = new EventCollector();
     if (opts.progress) {
@@ -130,27 +138,48 @@ async function runWithFallback(opts: {
     }
     const started = Date.now();
     const remaining = Math.max(1000, deadline - started);
-    const { env, unset } = await prepareConfig({ free: isFreeModel(model) });
+    const { env } = await prepareConfig();
     // Leave the later models room: a silent model gets at most half the remaining time.
     const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(10_000, remaining / 2));
-    r = await runOpencode({ bin, args: [...opts.args(model), "--print-logs", "--log-level", "INFO"], cwd: opts.cwd, env, unset, input: opts.input, timeoutMs: remaining, collector, stallMs });
+    r = await runOpencode({
+      bin,
+      args: [...opts.args(model), "--print-logs", "--log-level", "INFO"],
+      cwd: opts.cwd,
+      env,
+      input: opts.input,
+      timeoutMs: remaining,
+      collector,
+      stallMs,
+      abortOnLog: LIMIT_LOG,
+    });
     for (const k of Object.keys(total) as (keyof Tokens)[]) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure(r);
-    const hints = err ? logHints(r.stderrTail) : "";
+    const hints = err && !r.limited ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
-      outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
+      outcome: r.limited ? "limited" : r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1000),
       ...(err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}),
     });
+    if (!err) break;
     // Retry only a model that failed before doing any work. One that already read, wrote or ran
     // things keeps its work: starting over on another model would pay for it all again.
     const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
-    if (!err || !retryable(r) || didWork || Date.now() >= deadline - 5000) break;
+    if (didWork || Date.now() >= deadline - 5000) break;
+    if (r.limited) {
+      // A paid plan's limit covers every model on it, so another paid model won't help.
+      if (!free) break;
+      freeLimited = true;
+      continue;
+    }
+    if (!retryable(r)) break;
   }
   return { r: { ...r!, tokens: total, cost }, model, attempts };
 }
+
+/** A log line saying opencode hit a usage or rate limit, which it otherwise retries silently. */
+const LIMIT_LOG = /(?=.*(level=(ERROR|WARN)|retry|status[=: ]*429))(?=.*(free[^\n]{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|quota))/i;
 
 function variantArgs(effort?: Effort): string[] {
   return effort && effort !== "medium" ? ["--variant", effort] : [];

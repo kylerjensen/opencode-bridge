@@ -35,6 +35,8 @@ export interface RunResult {
   timedOut: boolean;
   /** The run was stopped because no event arrived within stallMs. */
   stalled: boolean;
+  /** The run was stopped because opencode's log reported a usage or rate limit: the line that said so. */
+  limited?: string;
   exitCode: number | null;
   stderrTail: string;
 }
@@ -206,15 +208,10 @@ export const BASE_CONFIG: Record<string, any> = {
 };
 
 /**
- * Writes the runtime opencode config: BASE_CONFIG plus the Go provider key reference when a
- * key is in use. The key itself travels by environment variable and is never written to disk.
+ * Writes the runtime opencode config and returns the env for opencode. The key goes to every
+ * model, free ones included; it travels by environment variable and is never written to disk.
  */
-/**
- * Writes the runtime config and returns the env for opencode. For free models the key is left
- * off the OpenCode (Zen) provider, so opencode calls them as its signed-out app does, with the
- * "public" key; a Go key isn't needed for them. OC_FREE_WITH_KEY=1 sends the key anyway.
- */
-export async function prepareConfig(opts: { free?: boolean } = {}): Promise<{ env: Record<string, string>; unset: string[] }> {
+export async function prepareConfig(): Promise<{ env: Record<string, string> }> {
   const config: Record<string, any> = structuredClone(BASE_CONFIG);
   const key =
     process.env.OC_BRIDGE_API_KEY?.trim() ||
@@ -222,21 +219,17 @@ export async function prepareConfig(opts: { free?: boolean } = {}): Promise<{ en
     // In a cloud session the agent proxy adds the real key from a network secret.
     (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
   const env: Record<string, string> = {};
-  const unset: string[] = [];
-  const keyless = opts.free && process.env.OC_FREE_WITH_KEY !== "1";
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-    config.provider = keyless ? { "opencode-go": keyRef } : { "opencode-go": keyRef, opencode: keyRef };
+    config.provider = { "opencode-go": keyRef, opencode: keyRef };
     env.OC_BRIDGE_EFFECTIVE_KEY = key;
   }
-  // opencode also picks up OPENCODE_API_KEY from the environment for the Zen provider.
-  if (keyless) unset.push("OPENCODE_API_KEY");
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, keyless ? "opencode.runtime.free.json" : "opencode.runtime.json");
+  const file = path.join(dir, "opencode.runtime.json");
   await fs.writeFile(file, JSON.stringify(config, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env, unset };
+  return { env };
 }
 
 export interface RunOptions {
@@ -251,6 +244,8 @@ export interface RunOptions {
   collector?: EventCollector;
   /** Environment variables to remove for this run. */
   unset?: string[];
+  /** Stop the run as soon as a log line matches: opencode retries limits silently for minutes. */
+  abortOnLog?: RegExp;
   /**
    * Stop the run if the model hasn't finished a single step this long after it last showed life.
    * Only before its first finished step: once it's answering, a long write or test run is
@@ -297,8 +292,21 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
           }
         }, Math.min(1000, opts.stallMs))
       : undefined;
+    let limited: string | undefined;
+    let partial = "";
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-20000);
+      const text = chunk.toString();
+      stderr = (stderr + text).slice(-20000);
+      if (!opts.abortOnLog || limited) return;
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      const hit = lines.find((l) => opts.abortOnLog!.test(l));
+      if (hit) {
+        // Keep what it says, not the links it carries.
+        const said = hit.match(/error(?:\.\w+)*="([^"]*)/)?.[1] ?? hit;
+        limited = said.replace(/\s*\(?https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 200);
+        stop();
+      }
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -312,7 +320,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
       if (spawnError) collector.errors.push(`could not start opencode: ${spawnError.message}`);
       const texts = collector.texts;
       resolve({
-        ok: !timedOut && !stalled && collector.errors.length === 0 && exitCode === 0,
+        ok: !timedOut && !stalled && !limited && collector.errors.length === 0 && exitCode === 0,
         text: texts.join("\n\n"),
         finalText: texts.at(-1) ?? "",
         sessionID: collector.sessionID,
@@ -322,6 +330,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
         errors: collector.errors,
         timedOut: timedOut && !stalled,
         stalled,
+        ...(limited ? { limited } : {}),
         exitCode,
         stderrTail: stderr.trim().slice(-20000),
       });

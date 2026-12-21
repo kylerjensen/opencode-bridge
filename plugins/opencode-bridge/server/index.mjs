@@ -22860,25 +22860,22 @@ var BASE_CONFIG = {
     }
   }
 };
-async function prepareConfig(opts = {}) {
+async function prepareConfig() {
   const config2 = structuredClone(BASE_CONFIG);
   const key = process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || // In a cloud session the agent proxy adds the real key from a network secret.
   (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
   const env = {};
-  const unset = [];
-  const keyless = opts.free && process.env.OC_FREE_WITH_KEY !== "1";
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-    config2.provider = keyless ? { "opencode-go": keyRef } : { "opencode-go": keyRef, opencode: keyRef };
+    config2.provider = { "opencode-go": keyRef, opencode: keyRef };
     env.OC_BRIDGE_EFFECTIVE_KEY = key;
   }
-  if (keyless) unset.push("OPENCODE_API_KEY");
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, keyless ? "opencode.runtime.free.json" : "opencode.runtime.json");
+  const file = path.join(dir, "opencode.runtime.json");
   await fs.writeFile(file, JSON.stringify(config2, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env, unset };
+  return { env };
 }
 function runOpencode(opts) {
   return new Promise((resolve) => {
@@ -22915,8 +22912,20 @@ function runOpencode(opts) {
         stop();
       }
     }, Math.min(1e3, opts.stallMs)) : void 0;
+    let limited;
+    let partial2 = "";
     child.stderr.on("data", (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-2e4);
+      const text = chunk.toString();
+      stderr = (stderr + text).slice(-2e4);
+      if (!opts.abortOnLog || limited) return;
+      const lines = (partial2 + text).split("\n");
+      partial2 = lines.pop() ?? "";
+      const hit = lines.find((l) => opts.abortOnLog.test(l));
+      if (hit) {
+        const said = hit.match(/error(?:\.\w+)*="([^"]*)/)?.[1] ?? hit;
+        limited = said.replace(/\s*\(?https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 200);
+        stop();
+      }
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -22930,7 +22939,7 @@ function runOpencode(opts) {
       if (spawnError) collector.errors.push(`could not start opencode: ${spawnError.message}`);
       const texts = collector.texts;
       resolve({
-        ok: !timedOut && !stalled && collector.errors.length === 0 && exitCode === 0,
+        ok: !timedOut && !stalled && !limited && collector.errors.length === 0 && exitCode === 0,
         text: texts.join("\n\n"),
         finalText: texts.at(-1) ?? "",
         sessionID: collector.sessionID,
@@ -22940,6 +22949,7 @@ function runOpencode(opts) {
         errors: collector.errors,
         timedOut: timedOut && !stalled,
         stalled,
+        ...limited ? { limited } : {},
         exitCode,
         stderrTail: stderr.trim().slice(-2e4)
       });
@@ -23133,6 +23143,7 @@ function usage(model, r) {
   return { model, session_id: r.sessionID, tokens: r.tokens, cost_usd: Number(r.cost.toFixed(6)) };
 }
 function failure2(r) {
+  if (r.limited) return `OpenCode reported a usage or rate limit: ${r.limited}`;
   if (r.stalled) return "The model didn't start answering.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
@@ -23176,8 +23187,14 @@ async function runWithFallback(opts) {
   let cost = 0;
   let r;
   let model = opts.models[0];
+  let freeLimited = false;
   for (let i = 0; i < opts.models.length; i++) {
     model = opts.models[i];
+    const free = isFreeModel(model);
+    if (free && freeLimited) {
+      attempts.push({ model, outcome: "skipped", seconds: 0, error: "OpenCode's free usage limit was reached on an earlier try" });
+      continue;
+    }
     if (i > 0) await opts.beforeRetry?.();
     const collector = new EventCollector();
     if (opts.progress) {
@@ -23185,24 +23202,42 @@ async function runWithFallback(opts) {
     }
     const started = Date.now();
     const remaining = Math.max(1e3, deadline - started);
-    const { env, unset } = await prepareConfig({ free: isFreeModel(model) });
+    const { env } = await prepareConfig();
     const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(1e4, remaining / 2));
-    r = await runOpencode({ bin, args: [...opts.args(model), "--print-logs", "--log-level", "INFO"], cwd: opts.cwd, env, unset, input: opts.input, timeoutMs: remaining, collector, stallMs });
+    r = await runOpencode({
+      bin,
+      args: [...opts.args(model), "--print-logs", "--log-level", "INFO"],
+      cwd: opts.cwd,
+      env,
+      input: opts.input,
+      timeoutMs: remaining,
+      collector,
+      stallMs,
+      abortOnLog: LIMIT_LOG
+    });
     for (const k of Object.keys(total)) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure2(r);
-    const hints = err ? logHints(r.stderrTail) : "";
+    const hints = err && !r.limited ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
-      outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
+      outcome: r.limited ? "limited" : r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1e3),
       ...err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}
     });
+    if (!err) break;
     const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
-    if (!err || !retryable(r) || didWork || Date.now() >= deadline - 5e3) break;
+    if (didWork || Date.now() >= deadline - 5e3) break;
+    if (r.limited) {
+      if (!free) break;
+      freeLimited = true;
+      continue;
+    }
+    if (!retryable(r)) break;
   }
   return { r: { ...r, tokens: total, cost }, model, attempts };
 }
+var LIMIT_LOG = /(?=.*(level=(ERROR|WARN)|retry|status[=: ]*429))(?=.*(free[^\n]{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|quota))/i;
 function variantArgs(effort2) {
   return effort2 && effort2 !== "medium" ? ["--variant", effort2] : [];
 }
@@ -23719,7 +23754,7 @@ function runningResult(job) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.2.2" });
+var server = new McpServer({ name: "opencode-bridge", version: "0.2.3" });
 var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
   "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
 );

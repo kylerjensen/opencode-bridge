@@ -10,7 +10,13 @@ const listed = (v) => (v ?? "").split(",").includes(model);
 const msg = fs.readFileSync(0, "utf8");
 const sid = "ses_fake123";
 const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
-if (listed(process.env.FAKE_STALL_MODELS)) {
+const keyed = (() => {
+  try { return Boolean(JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG, "utf8")).provider?.opencode); } catch { return false; }
+})();
+if (listed(process.env.FAKE_LIMIT_MODELS) && (!keyed || process.env.FAKE_LIMIT_ALL === "1")) {
+  process.stderr.write(`timestamp=2026-12-21T06:50:00Z level=ERROR run=x message="stream error" providerID=opencode modelID=${model} error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway"\n`);
+  setTimeout(() => {}, 60000);
+} else if (listed(process.env.FAKE_STALL_MODELS)) {
   if (agent === "build") fs.writeFileSync("partial.txt", "half done\n");
   setTimeout(() => {}, 60000);
 } else if (listed(process.env.FAKE_WORK_THEN_FAIL_MODELS)) {

@@ -520,19 +520,15 @@ test("runs with no change or a failed check save nothing", async () => {
   });
 });
 
-test("free models are called without the key, the way OpenCode's signed-out app calls them", async () => {
+test("the key goes to free models too", async () => {
   const repo = makeRepo();
   const log = path.join(tmp("ocb-log-"), "calls.jsonl");
   await withServer(repo, { FAKE_LOG: log, OPENCODE_API_KEY: "sk-test-key-123456" }, async ({ call }) => {
     await call("oc_ask", { prompt: "a", tier: "free" });
-    await call("oc_ask", { prompt: "b" });
   });
-  const [free, paid] = readLog(log);
-  assert.equal(free.envKey, null);
-  assert.equal(JSON.parse(free.cfgText).provider.opencode, undefined);
-  assert.ok(JSON.parse(free.cfgText).provider["opencode-go"]);
-  assert.equal(paid.envKey, "sk-test-key-123456");
-  assert.ok(JSON.parse(paid.cfgText).provider.opencode);
+  const [free] = readLog(log);
+  assert.equal(free.envKey, "sk-test-key-123456");
+  assert.ok(JSON.parse(free.cfgText).provider.opencode, "the Zen provider gets the key");
 });
 
 test("a free model that never answers hands over in time to the next one", async () => {
@@ -555,3 +551,22 @@ test("a failed try carries opencode's own log lines, with keys masked", async ()
     assert.ok(!err.includes("boring line"));
   });
 });
+
+const FREE_CHAIN = "opencode/deepseek-v4.1-flash-free,opencode/hy4-flash-free,opencode/mimo-v2.6-flash-free";
+
+test("a free usage limit stops the try at once and skips the other free models", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { OPENCODE_API_KEY: "sk-test-key-123456", FAKE_LIMIT_MODELS: FREE_CHAIN, FAKE_LIMIT_ALL: "1" }, async ({ call }) => {
+    const started = Date.now();
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.ok(Date.now() - started < 15000, "no minute-long wait on a limit");
+    assert.equal(s.model, "opencode-go/glm-5.3-flash");
+    const outcomes = s.attempts.map((a) => a.outcome);
+    assert.equal(outcomes[0], "limited");
+    assert.ok(outcomes.slice(1, -1).every((o) => o === "skipped"));
+    assert.equal(outcomes.at(-1), "ok");
+    assert.match(s.attempts[0].error, /Free usage limit reached/);
+    assert.ok(!s.attempts[0].error.includes("https://"), "links from the log are left out");
+  });
+});
+
