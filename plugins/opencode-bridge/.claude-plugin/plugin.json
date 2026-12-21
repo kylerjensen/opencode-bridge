@@ -1,7 +1,7 @@
 {
   "name": "opencode-bridge",
   "displayName": "OpenCode Bridge",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Lets Claude hand questions and coding tasks to cheaper OpenCode models (OpenCode Go or Zen), to save Claude usage.",
   "author": {
     "name": "kylerjensen",

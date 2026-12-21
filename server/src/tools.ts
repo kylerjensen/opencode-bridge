@@ -34,8 +34,14 @@ function usage(model: string, r: RunResult): Usage {
 
 function failure(r: RunResult): string | undefined {
   if (r.limited) return `OpenCode reported a usage or rate limit: ${r.limited}`;
-  if (r.stalled) return "The model didn't start answering.";
-  if (r.timedOut) return "OpenCode timed out before finishing.";
+  if (r.stalled)
+    return r.retryError
+      ? `The model didn't start answering: opencode kept retrying. ${explainError(r.retryError)}`
+      : "The model didn't start answering.";
+  if (r.timedOut)
+    return r.retryError && !r.text
+      ? `OpenCode timed out while retrying. ${explainError(r.retryError)}`
+      : "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
   if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}.`;
   return undefined;
@@ -143,7 +149,9 @@ async function runWithFallback(opts: {
     const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(10_000, remaining / 2));
     r = await runOpencode({
       bin,
-      args: [...opts.args(model), "--print-logs", "--log-level", "INFO"],
+      // --standalone: a private opencode server per call, which also puts its logs on stderr.
+      // --archived: keep scripted sessions out of the user's own session list.
+      args: [...opts.args(model), "--standalone", "--archived", "--print-logs", "--log-level", "info"],
       cwd: opts.cwd,
       env,
       input: opts.input,
@@ -181,8 +189,9 @@ async function runWithFallback(opts: {
 /** A log line saying opencode hit a usage or rate limit, which it otherwise retries silently. */
 const LIMIT_LOG = /(?=.*(level=(ERROR|WARN)|retry|status[=: ]*429))(?=.*(free[^\n]{0,40}limit|usage limit|rate.?limit|too many requests|\b429\b|quota))/i;
 
-function variantArgs(effort?: Effort): string[] {
-  return effort && effort !== "medium" ? ["--variant", effort] : [];
+/** opencode 2.x takes the reasoning effort as a model variant: provider/model#variant. */
+export function withEffort(model: string, effort?: Effort): string {
+  return effort && effort !== "medium" ? `${model}#${effort}` : model;
 }
 
 // ---------------------------------------------------------------- oc_ask
@@ -227,7 +236,7 @@ export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Pro
     const { r, model, attempts } = await runWithFallback({
       models,
       args: (m) => {
-        const args = ["run", "--format", "json", "--agent", "ask", "-m", m, "--title", "oc_ask", ...variantArgs(input.effort)];
+        const args = ["run", "--format", "json", "--agent", "ask", "-m", withEffort(m, input.effort), "--title", "oc_ask"];
         for (const f of files) args.push("-f", f);
         return args;
       },
@@ -475,8 +484,8 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
     ({ r, model, attempts } = await runWithFallback({
       models,
       args: (m) => {
-        const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", m];
-        args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`, ...variantArgs(input.effort));
+        const args = ["run", "--format", "json", "--auto", "--agent", mode === "plan" ? "plan" : "build", "-m", withEffort(m, input.effort)];
+        args.push("--title", `oc_code: ${input.task.split("\n")[0].slice(0, 60)}`);
         if (input.session_id) args.push("--session", input.session_id);
         return args;
       },

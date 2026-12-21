@@ -15,7 +15,7 @@ It adds four MCP tools, a skill that tells Claude when to use them, and a hook t
 
 - Claude Code, with Node.js 20 or later on the machine where it runs.
 - An OpenCode account with a Go plan, or Zen credit, and an API key.
-- Network access to `opencode.ai`. On first use the plugin also installs the `opencode-ai` npm package (pinned to 1.19.6), so it needs the npm registry unless `opencode` is already on your `PATH`.
+- Network access to `opencode.ai`. On first use the plugin also installs the `@opencode/cli` npm package (opencode 2.x, pinned to 2.6.6), so it needs the npm registry unless opencode 2.x is already on your `PATH`. An older opencode 1.x on your `PATH` is skipped.
 
 ## Set up
 
@@ -51,7 +51,7 @@ Override them per repo with `tiers`, or for everything with `OC_MODEL_FREE`, `OC
 
 Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which makes them the biggest saving here. The bridge sends your key with them too. OpenCode limits free use; once it reports `Free usage limit reached`, the bridge stops that try at once and skips the other free models, since the limit covers them all, and the call falls back to paid `flash`. Some keep or train on prompts and code, so the tool's description tells Claude to say so and ask you before the first free call in a session. Once you agree, Claude uses `free` first for anything it can handle. It never picks free for an employer's or client's code unless you say so. To turn free models off for a repo, set `"allow_free_models": false` in its `.opencode-bridge.json`; to turn them off everywhere, set `OC_ALLOW_FREE_MODELS=0`.
 
-**Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It maps to opencode's `--variant`, and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
+**Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It becomes the model's variant (`provider/model#high`), and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
 
 **Fallback.** Before a call, the bridge checks each tier's models against OpenCode's live model lists (`https://opencode.ai/inference/v1/models` and `/inference/go/v1/models`) and skips any that OpenCode no longer offers, because free models come and go every few weeks. When every listed free model is gone, it tries other free models on the live list. If the lists can't be read, it uses its own list.
 
@@ -105,7 +105,7 @@ So a model you delegate to, or a prompt injection in the code it reads, could re
 
 | Variable | Effect |
 | --- | --- |
-| `OPENCODE_API_KEY` | Key to use when the masked setting is empty |
+| `OPENCODE_API_KEY` | Key to use when the masked setting is empty. opencode always gets this variable: the real key, or the stand-in `proxy-injected` when none is set, which a cloud network secret replaces |
 | `OC_BRIDGE_OPENCODE_BIN` | Path to an `opencode` binary to use instead of installing one |
 | `OC_MODEL_FLASH`, `OC_MODEL_CODE`, `OC_MODEL_PRO` | Default model per tier |
 | `OC_ALLOW_FREE_MODELS=1` | Allow free models everywhere |

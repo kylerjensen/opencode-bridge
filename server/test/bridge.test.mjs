@@ -172,6 +172,58 @@ test("the key goes to opencode by env var and is never written to disk", async (
   });
 });
 
+test("with no key set, OPENCODE_API_KEY gets a stand-in value", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(os.tmpdir(), { FAKE_LOG: log }, async ({ call }) => {
+    await call("oc_ask", { prompt: "hi" });
+  });
+  const entry = readLog(log).at(-1);
+  assert.equal(entry.envKey, "proxy-injected");
+  assert.equal(entry.key, "proxy-injected");
+});
+
+test("a real key in the plugin's setting wins over the stand-in and over OPENCODE_API_KEY", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  await withServer(os.tmpdir(), { FAKE_LOG: log, OC_BRIDGE_API_KEY: "sk-setting-1", OPENCODE_API_KEY: "sk-env-2" }, async ({ call }) => {
+    await call("oc_ask", { prompt: "hi" });
+  });
+  const entry = readLog(log).at(-1);
+  assert.equal(entry.envKey, "sk-setting-1");
+  assert.ok(!entry.cfgText.includes("sk-setting-1"));
+});
+
+test("runs use opencode 2.x flags: no --dir, a private server, archived sessions", async () => {
+  const log = path.join(tmp("ocb-log-"), "log.jsonl");
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_LOG: log }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi" });
+    assert.equal(r.structuredContent.status, "ok");
+  });
+  const entry = readLog(log).at(-1);
+  assert.ok(!entry.args.includes("--dir"));
+  for (const f of ["--standalone", "--archived", "--print-logs"]) assert.ok(entry.args.includes(f), f);
+  assert.equal(entry.args[entry.args.indexOf("--log-level") + 1], "info");
+  const ask = JSON.parse(entry.cfgText).agent.ask.tools;
+  for (const t of ["shell", "execute", "question", "subagent"]) assert.equal(ask[t], false, t);
+});
+
+test("a usage limit reported in a retry event stops the try at once", async () => {
+  const started = Date.now();
+  await withServer(os.tmpdir(), { OPENCODE_API_KEY: "sk-test-key-123456", FAKE_RETRY_MODELS: "opencode/deepseek-v4.1-flash-free", FAKE_RETRY_MESSAGE: "Free usage limit reached. Free models work in OpenCode" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free" })).structuredContent;
+    assert.equal(s.attempts[0].outcome, "limited");
+  });
+  assert.ok(Date.now() - started < 20_000);
+});
+
+test("endless retries count as a stall, with opencode's reason", async () => {
+  await withServer(os.tmpdir(), { OC_ASK_STALL_SECONDS: "2", FAKE_RETRY_MODELS: "opencode-go/glm-5.3-flash" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", fallback: false })).structuredContent;
+    assert.equal(s.attempts[0].outcome, "stalled");
+    assert.match(s.attempts[0].error, /kept retrying.*can't reach opencode\.ai/);
+  });
+});
+
 test("cloud sessions with no key use a placeholder for the network secret", async () => {
   const log = path.join(tmp("ocb-log-"), "log.jsonl");
   await withServer(os.tmpdir(), { CLAUDE_CODE_REMOTE: "true", FAKE_LOG: log }, async ({ call }) => {
@@ -339,7 +391,7 @@ test("a stalled model is stopped, its partial edit undone, and the next model ru
   });
 });
 
-test("effort maps to opencode's variant, and medium leaves the model's default", async () => {
+test("effort maps to opencode's model variant, and medium leaves the model's default", async () => {
   const repo = makeRepo();
   const log = path.join(tmp("ocb-log-"), "calls.jsonl");
   await withServer(repo, { FAKE_LOG: log }, async ({ call }) => {
@@ -347,8 +399,9 @@ test("effort maps to opencode's variant, and medium leaves the model's default",
     await call("oc_ask", { prompt: "b", effort: "medium" });
   });
   const [a, b] = readLog(log);
-  assert.equal(a.args[a.args.indexOf("--variant") + 1], "high");
-  assert.ok(!b.args.includes("--variant"));
+  assert.match(a.args[a.args.indexOf("-m") + 1], /#high$/);
+  assert.ok(!b.args[b.args.indexOf("-m") + 1].includes("#"));
+  assert.ok(!a.args.includes("--variant"));
 });
 
 test("the free tier works without a setting, warns in its schema, and a repo can turn it off", async () => {

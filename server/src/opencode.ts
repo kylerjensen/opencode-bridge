@@ -10,7 +10,11 @@ import path from "node:path";
 const execFileP = promisify(execFile);
 
 /** opencode version the bridge installs when none is on PATH. Bump deliberately. */
-export const OPENCODE_VERSION = "1.19.6";
+export const OPENCODE_VERSION = "2.6.6";
+/** npm package of the opencode 2.x CLI. */
+export const OPENCODE_PACKAGE = "@opencode/cli";
+/** Oldest opencode major version the bridge drives (2.x: no --dir, effort as model#variant). */
+const MIN_MAJOR = 2;
 
 export interface Tokens {
   input: number;
@@ -37,6 +41,8 @@ export interface RunResult {
   stalled: boolean;
   /** The run was stopped because opencode's log reported a usage or rate limit: the line that said so. */
   limited?: string;
+  /** The last reason opencode gave for retrying a provider call, if it retried. */
+  retryError?: string;
   exitCode: number | null;
   stderrTail: string;
 }
@@ -45,8 +51,9 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
 
 function errorMessage(err: unknown): string {
   if (!err || typeof err !== "object") return String(err ?? "unknown error");
-  const e = err as { name?: string; message?: string; data?: { message?: string } };
-  return e.data?.message ?? e.message ?? e.name ?? JSON.stringify(err);
+  // 1.x: { name, data: { message } }. 2.x: { type, message }.
+  const e = err as { name?: string; type?: string; message?: string; data?: { message?: string } };
+  return e.data?.message ?? e.message ?? e.name ?? e.type ?? JSON.stringify(err);
 }
 
 /** Collects `opencode run --format json` events, one JSON object per line. */
@@ -64,15 +71,19 @@ export class EventCollector {
   /** Steps the model has finished: proof that it is answering. */
   stepsFinished = 0;
   lastTool?: string;
+  /** Times opencode retried a failing provider call, and the last reason it gave. */
+  retries = 0;
+  lastRetryError?: string;
 
-  handle(line: string): void {
+  /** Handles one line; returns the event type, or undefined for a line that isn't an event. */
+  handle(line: string): string | undefined {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) return;
+    if (!trimmed.startsWith("{")) return undefined;
     let ev: any;
     try {
       ev = JSON.parse(trimmed);
     } catch {
-      return;
+      return undefined;
     }
     if (typeof ev.sessionID === "string") this.sessionID = ev.sessionID;
     const part = ev.part ?? {};
@@ -107,9 +118,15 @@ export class EventCollector {
       case "error":
         this.errors.push(errorMessage(ev.error));
         break;
+      case "retry":
+        // 2.x: opencode is retrying a failed provider call on its own.
+        this.retries++;
+        this.lastRetryError = errorMessage(ev.error);
+        break;
       default:
         break;
     }
+    return typeof ev.type === "string" ? ev.type : undefined;
   }
 
   get texts(): string[] {
@@ -141,24 +158,35 @@ export function dataDir(): string {
 
 let resolving: Promise<string> | undefined;
 
+/** Major version of an opencode binary, or undefined if it won't say. */
+async function majorVersion(bin: string): Promise<number | undefined> {
+  try {
+    const { stdout } = await execFileP(bin, ["--version"], { timeout: 15_000 });
+    const m = stdout.match(/(\d+)\.\d+\.\d+/);
+    return m ? Number(m[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Finds an opencode binary: OC_BRIDGE_OPENCODE_BIN, then `opencode` on PATH, then a copy
- * the bridge installs from npm into its data directory on first use.
+ * Finds an opencode binary: OC_BRIDGE_OPENCODE_BIN, then a 2.x `opencode` on PATH, then a copy
+ * of @opencode/cli the bridge installs from npm into its data directory on first use.
  */
 export function ensureOpencode(log: (msg: string) => void = () => {}): Promise<string> {
   resolving ??= (async () => {
     const explicit = process.env.OC_BRIDGE_OPENCODE_BIN;
     if (explicit) return explicit;
     const onPath = await findOnPath("opencode");
-    if (onPath) return onPath;
+    if (onPath && ((await majorVersion(onPath)) ?? 0) >= MIN_MAJOR) return onPath;
     const prefix = path.join(dataDir(), `opencode-${OPENCODE_VERSION}`);
     const bin = path.join(prefix, "node_modules", ".bin", "opencode");
     if (await isExecutable(bin)) return bin;
-    log(`Installing opencode-ai@${OPENCODE_VERSION} into ${prefix}`);
+    log(`Installing ${OPENCODE_PACKAGE}@${OPENCODE_VERSION} into ${prefix}`);
     await fs.mkdir(prefix, { recursive: true });
     await execFileP(
       "npm",
-      ["install", "--prefix", prefix, "--no-audit", "--no-fund", "--no-save", `opencode-ai@${OPENCODE_VERSION}`],
+      ["install", "--prefix", prefix, "--no-audit", "--no-fund", "--no-save", `${OPENCODE_PACKAGE}@${OPENCODE_VERSION}`],
       { timeout: 300_000, maxBuffer: 10 * 1024 * 1024 },
     );
     if (!(await isExecutable(bin))) throw new Error(`opencode install finished but ${bin} is missing`);
@@ -202,34 +230,35 @@ export const BASE_CONFIG: Record<string, any> = {
       tools: {
         write: false, edit: false, bash: false, read: false, grep: false, glob: false, list: false,
         webfetch: false, websearch: false, skill: false, task: false, todowrite: false, todoread: false,
+        // opencode 2.x names.
+        shell: false, subagent: false, execute: false, question: false, browser: false,
       },
     },
   },
 };
 
+/** Stand-in key when no real one is set: in a cloud session the agent proxy swaps in the real key. */
+export const PLACEHOLDER_KEY = "proxy-injected";
+
 /**
- * Writes the runtime opencode config and returns the env for opencode. The key goes to every
- * model, free ones included; it travels by environment variable and is never written to disk.
+ * Writes the runtime opencode config and returns the env for opencode. Every model gets a key,
+ * free ones included: the real one from the plugin's setting or OPENCODE_API_KEY, else a stand-in.
+ * The key travels by environment variable (OPENCODE_API_KEY, and the config's {env:} reference)
+ * and is never written to disk.
  */
-export async function prepareConfig(): Promise<{ env: Record<string, string> }> {
+export async function prepareConfig(): Promise<{ env: Record<string, string>; realKey: boolean }> {
   const config: Record<string, any> = structuredClone(BASE_CONFIG);
-  const key =
-    process.env.OC_BRIDGE_API_KEY?.trim() ||
-    process.env.OPENCODE_API_KEY?.trim() ||
-    // In a cloud session the agent proxy adds the real key from a network secret.
-    (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
-  const env: Record<string, string> = {};
-  if (key) {
-    const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-    config.provider = { "opencode-go": keyRef, opencode: keyRef };
-    env.OC_BRIDGE_EFFECTIVE_KEY = key;
-  }
+  const real = process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || "";
+  const key = real || PLACEHOLDER_KEY;
+  const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
+  config.provider = { "opencode-go": keyRef, opencode: keyRef };
+  const env: Record<string, string> = { OC_BRIDGE_EFFECTIVE_KEY: key, OPENCODE_API_KEY: key };
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
   const file = path.join(dir, "opencode.runtime.json");
   await fs.writeFile(file, JSON.stringify(config, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env };
+  return { env, realKey: Boolean(real) };
 }
 
 export interface RunOptions {
@@ -262,9 +291,9 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     let stalled = false;
     let lastEvent = Date.now();
     let settled = false;
-    // opencode picks its project directory from --dir, else PWD, so set both: the worktree,
-    // never the directory Claude Code happened to start in.
-    const child = spawn(opts.bin, [...opts.args, "--dir", opts.cwd], {
+    // opencode 2.x takes its project directory from the working directory it starts in: the
+    // worktree, never the directory Claude Code happened to start in.
+    const child = spawn(opts.bin, opts.args, {
       cwd: opts.cwd,
       env: (() => {
         const e: Record<string, string | undefined> = { ...process.env, ...opts.env, PWD: opts.cwd };
@@ -276,14 +305,27 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     child.stdin.on("error", () => {});
     child.stdin.end(opts.input ?? "");
     const rl = createInterface({ input: child.stdout });
-    rl.on("line", (line) => {
-      lastEvent = Date.now();
-      collector.handle(line);
-    });
     const stop = () => {
       child.kill("SIGTERM");
       setTimeout(() => child.kill("SIGKILL"), 5000).unref();
     };
+    let limited: string | undefined;
+    const limitHit = (said: string) => {
+      if (limited) return;
+      // Keep what it says, not the links it carries.
+      limited = said.replace(/\s*\(?https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 200);
+      stop();
+    };
+    rl.on("line", (line) => {
+      const type = collector.handle(line);
+      // A retry is opencode failing again, not the model showing life.
+      if (type === "retry") {
+        const said = collector.lastRetryError ?? "";
+        if (opts.abortOnLog && opts.abortOnLog.test(`level=ERROR retry ${said}`)) limitHit(said);
+        return;
+      }
+      lastEvent = Date.now();
+    });
     const watchdog = opts.stallMs
       ? setInterval(() => {
           if (collector.stepsFinished === 0 && Date.now() - lastEvent > opts.stallMs!) {
@@ -292,7 +334,6 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
           }
         }, Math.min(1000, opts.stallMs))
       : undefined;
-    let limited: string | undefined;
     let partial = "";
     child.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString();
@@ -301,12 +342,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
       const lines = (partial + text).split("\n");
       partial = lines.pop() ?? "";
       const hit = lines.find((l) => opts.abortOnLog!.test(l));
-      if (hit) {
-        // Keep what it says, not the links it carries.
-        const said = hit.match(/error(?:\.\w+)*="([^"]*)/)?.[1] ?? hit;
-        limited = said.replace(/\s*\(?https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim().slice(0, 200);
-        stop();
-      }
+      if (hit) limitHit(hit.match(/error(?:\.\w+)*="([^"]*)/)?.[1] ?? hit);
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -331,6 +367,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
         timedOut: timedOut && !stalled,
         stalled,
         ...(limited ? { limited } : {}),
+        ...(collector.lastRetryError ? { retryError: collector.lastRetryError } : {}),
         exitCode,
         stderrTail: stderr.trim().slice(-20000),
       });
