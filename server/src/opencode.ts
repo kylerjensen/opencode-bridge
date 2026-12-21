@@ -209,7 +209,12 @@ export const BASE_CONFIG: Record<string, any> = {
  * Writes the runtime opencode config: BASE_CONFIG plus the Go provider key reference when a
  * key is in use. The key itself travels by environment variable and is never written to disk.
  */
-export async function prepareConfig(): Promise<{ env: Record<string, string> }> {
+/**
+ * Writes the runtime config and returns the env for opencode. For free models the key is left
+ * off the OpenCode (Zen) provider, so opencode calls them as its signed-out app does, with the
+ * "public" key; a Go key isn't needed for them. OC_FREE_WITH_KEY=1 sends the key anyway.
+ */
+export async function prepareConfig(opts: { free?: boolean } = {}): Promise<{ env: Record<string, string>; unset: string[] }> {
   const config: Record<string, any> = structuredClone(BASE_CONFIG);
   const key =
     process.env.OC_BRIDGE_API_KEY?.trim() ||
@@ -217,17 +222,21 @@ export async function prepareConfig(): Promise<{ env: Record<string, string> }> 
     // In a cloud session the agent proxy adds the real key from a network secret.
     (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
   const env: Record<string, string> = {};
+  const unset: string[] = [];
+  const keyless = opts.free && process.env.OC_FREE_WITH_KEY !== "1";
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-    config.provider = { "opencode-go": keyRef, opencode: keyRef };
+    config.provider = keyless ? { "opencode-go": keyRef } : { "opencode-go": keyRef, opencode: keyRef };
     env.OC_BRIDGE_EFFECTIVE_KEY = key;
   }
+  // opencode also picks up OPENCODE_API_KEY from the environment for the Zen provider.
+  if (keyless) unset.push("OPENCODE_API_KEY");
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, "opencode.runtime.json");
+  const file = path.join(dir, keyless ? "opencode.runtime.free.json" : "opencode.runtime.json");
   await fs.writeFile(file, JSON.stringify(config, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env };
+  return { env, unset };
 }
 
 export interface RunOptions {
@@ -240,6 +249,8 @@ export interface RunOptions {
   input?: string;
   /** Pass one in to watch the run's events as they arrive. */
   collector?: EventCollector;
+  /** Environment variables to remove for this run. */
+  unset?: string[];
   /**
    * Stop the run if the model hasn't finished a single step this long after it last showed life.
    * Only before its first finished step: once it's answering, a long write or test run is
@@ -260,7 +271,11 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     // never the directory Claude Code happened to start in.
     const child = spawn(opts.bin, [...opts.args, "--dir", opts.cwd], {
       cwd: opts.cwd,
-      env: { ...process.env, ...opts.env, PWD: opts.cwd },
+      env: (() => {
+        const e: Record<string, string | undefined> = { ...process.env, ...opts.env, PWD: opts.cwd };
+        for (const k of opts.unset ?? []) delete e[k];
+        return e;
+      })(),
       stdio: ["pipe", "pipe", "pipe"],
     });
     child.stdin.on("error", () => {});
@@ -283,7 +298,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
         }, Math.min(1000, opts.stallMs))
       : undefined;
     child.stderr.on("data", (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-4000);
+      stderr = (stderr + chunk.toString()).slice(-20000);
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -308,7 +323,7 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
         timedOut: timedOut && !stalled,
         stalled,
         exitCode,
-        stderrTail: stderr.trim().slice(-1500),
+        stderrTail: stderr.trim().slice(-20000),
       });
     };
     child.on("error", (err) => finish(null, err));
@@ -328,4 +343,24 @@ export function explainError(msg: string): string {
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
     return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;
+}
+
+/** The lines of opencode's own log that explain a failure: errors, retries and HTTP statuses. Keys are masked. */
+export function logHints(stderr: string, max = 5): string {
+  const keep = /^(level|message|modelID|status|statusCode|error(\.\w+)*|cause|attempt|delay)$/;
+  const lines = stderr
+    .split("\n")
+    .filter((l) => /level=(ERROR|WARN)|retry|status[=: ]+\d|\b(4\d\d|5\d\d)\b|timeout|refused|denied|forbidden|unauthori|rate.?limit|overload/i.test(l))
+    .filter((l) => !/models\.dev|file picker|failed to initialize fff/i.test(l))
+    .map((l) => {
+      // opencode logs key=value pairs; keep the ones that say what went wrong.
+      const pairs = [...l.matchAll(/(\w[\w.]*)=("(?:[^"\\]|\\.)*"|\S+)/g)].filter((m) => keep.test(m[1]));
+      const text = pairs.length ? pairs.map((m) => `${m[1]}=${m[2]}`).join(" ") : l;
+      return text
+        .replace(/(bearer\s+|api[-_]?key["'=:\s]+|sk-)[A-Za-z0-9._-]{6,}/gi, "$1***")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 300);
+    });
+  return [...new Set(lines)].slice(-max).join(" | ");
 }

@@ -519,3 +519,39 @@ test("runs with no change or a failed check save nothing", async () => {
     assert.equal(plan.savings.note, undefined, "a plan is a usable answer");
   });
 });
+
+test("free models are called without the key, the way OpenCode's signed-out app calls them", async () => {
+  const repo = makeRepo();
+  const log = path.join(tmp("ocb-log-"), "calls.jsonl");
+  await withServer(repo, { FAKE_LOG: log, OPENCODE_API_KEY: "sk-test-key-123456" }, async ({ call }) => {
+    await call("oc_ask", { prompt: "a", tier: "free" });
+    await call("oc_ask", { prompt: "b" });
+  });
+  const [free, paid] = readLog(log);
+  assert.equal(free.envKey, null);
+  assert.equal(JSON.parse(free.cfgText).provider.opencode, undefined);
+  assert.ok(JSON.parse(free.cfgText).provider["opencode-go"]);
+  assert.equal(paid.envKey, "sk-test-key-123456");
+  assert.ok(JSON.parse(paid.cfgText).provider.opencode);
+});
+
+test("a free model that never answers hands over in time to the next one", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_STALL_MODELS: "opencode/deepseek-v4.1-flash-free", OC_ASK_STALL_SECONDS: "1" }, async ({ call }) => {
+    const s = (await call("oc_ask", { prompt: "hi", tier: "free", timeout_s: 30 })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.equal(s.model, "opencode/hy4-flash-free");
+    assert.equal(s.attempts[0].outcome, "stalled");
+  });
+});
+
+test("a failed try carries opencode's own log lines, with keys masked", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_FAIL: "auth", FAKE_STDERR: "INFO 2026 service=llm status=401 retrying Authorization: Bearer sk-abcdef1234567\nINFO boring line" }, async ({ call }) => {
+    const r = await call("oc_ask", { prompt: "hi" });
+    const err = r.structuredContent.attempts[0].error;
+    assert.match(err, /opencode log: .*status=401/);
+    assert.ok(!err.includes("sk-abcdef1234567"));
+    assert.ok(!err.includes("boring line"));
+  });
+});

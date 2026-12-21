@@ -22860,22 +22860,25 @@ var BASE_CONFIG = {
     }
   }
 };
-async function prepareConfig() {
+async function prepareConfig(opts = {}) {
   const config2 = structuredClone(BASE_CONFIG);
   const key = process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || // In a cloud session the agent proxy adds the real key from a network secret.
   (process.env.CLAUDE_CODE_REMOTE ? "proxy-injected" : "");
   const env = {};
+  const unset = [];
+  const keyless = opts.free && process.env.OC_FREE_WITH_KEY !== "1";
   if (key) {
     const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-    config2.provider = { "opencode-go": keyRef, opencode: keyRef };
+    config2.provider = keyless ? { "opencode-go": keyRef } : { "opencode-go": keyRef, opencode: keyRef };
     env.OC_BRIDGE_EFFECTIVE_KEY = key;
   }
+  if (keyless) unset.push("OPENCODE_API_KEY");
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, "opencode.runtime.json");
+  const file = path.join(dir, keyless ? "opencode.runtime.free.json" : "opencode.runtime.json");
   await fs.writeFile(file, JSON.stringify(config2, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env };
+  return { env, unset };
 }
 function runOpencode(opts) {
   return new Promise((resolve) => {
@@ -22887,7 +22890,11 @@ function runOpencode(opts) {
     let settled = false;
     const child = spawn(opts.bin, [...opts.args, "--dir", opts.cwd], {
       cwd: opts.cwd,
-      env: { ...process.env, ...opts.env, PWD: opts.cwd },
+      env: (() => {
+        const e = { ...process.env, ...opts.env, PWD: opts.cwd };
+        for (const k of opts.unset ?? []) delete e[k];
+        return e;
+      })(),
       stdio: ["pipe", "pipe", "pipe"]
     });
     child.stdin.on("error", () => {
@@ -22909,7 +22916,7 @@ function runOpencode(opts) {
       }
     }, Math.min(1e3, opts.stallMs)) : void 0;
     child.stderr.on("data", (chunk) => {
-      stderr = (stderr + chunk.toString()).slice(-4e3);
+      stderr = (stderr + chunk.toString()).slice(-2e4);
     });
     const timer = setTimeout(() => {
       timedOut = true;
@@ -22934,7 +22941,7 @@ function runOpencode(opts) {
         timedOut: timedOut && !stalled,
         stalled,
         exitCode,
-        stderrTail: stderr.trim().slice(-1500)
+        stderrTail: stderr.trim().slice(-2e4)
       });
     };
     child.on("error", (err) => finish(null, err));
@@ -22951,6 +22958,15 @@ function explainError(msg) {
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
     return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;
+}
+function logHints(stderr, max = 5) {
+  const keep = /^(level|message|modelID|status|statusCode|error(\.\w+)*|cause|attempt|delay)$/;
+  const lines = stderr.split("\n").filter((l) => /level=(ERROR|WARN)|retry|status[=: ]+\d|\b(4\d\d|5\d\d)\b|timeout|refused|denied|forbidden|unauthori|rate.?limit|overload/i.test(l)).filter((l) => !/models\.dev|file picker|failed to initialize fff/i.test(l)).map((l) => {
+    const pairs = [...l.matchAll(/(\w[\w.]*)=("(?:[^"\\]|\\.)*"|\S+)/g)].filter((m) => keep.test(m[1]));
+    const text = pairs.length ? pairs.map((m) => `${m[1]}=${m[2]}`).join(" ") : l;
+    return text.replace(/(bearer\s+|api[-_]?key["'=:\s]+|sk-)[A-Za-z0-9._-]{6,}/gi, "$1***").replace(/\s+/g, " ").trim().slice(0, 300);
+  });
+  return [...new Set(lines)].slice(-max).join(" | ");
 }
 
 // src/policy.ts
@@ -23117,10 +23133,10 @@ function usage(model, r) {
   return { model, session_id: r.sessionID, tokens: r.tokens, cost_usd: Number(r.cost.toFixed(6)) };
 }
 function failure2(r) {
-  if (r.stalled) return `The model didn't start answering within ${Math.round(STALL_MS() / 1e3)} seconds.`;
+  if (r.stalled) return "The model didn't start answering.";
   if (r.timedOut) return "OpenCode timed out before finishing.";
   if (r.errors.length) return explainError(r.errors.join("; "));
-  if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}. ${r.stderrTail}`.trim();
+  if (r.exitCode !== 0) return `opencode exited with code ${r.exitCode}.`;
   return void 0;
 }
 var STALL_MS = () => Number(process.env.OC_STALL_SECONDS ?? 180) * 1e3;
@@ -23141,6 +23157,7 @@ async function liveChain(models, explicit) {
 }
 function retryable(r) {
   if (r.stalled) return true;
+  if (r.timedOut && r.tokens.output === 0) return true;
   if (r.timedOut) return false;
   const msg = r.errors.join(" ");
   if (/\b(401|403)\b|unauthori[sz]ed|invalid api key|forbidden|quota|insufficient|balance|billing|limit reached|usage limit/i.test(msg)) {
@@ -23153,7 +23170,6 @@ function retryable(r) {
 }
 async function runWithFallback(opts) {
   const bin = await ensureOpencode();
-  const { env } = await prepareConfig();
   const deadline = Date.now() + opts.budgetMs;
   const attempts = [...opts.skipped ?? []];
   const total = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
@@ -23169,15 +23185,18 @@ async function runWithFallback(opts) {
     }
     const started = Date.now();
     const remaining = Math.max(1e3, deadline - started);
-    r = await runOpencode({ bin, args: opts.args(model), cwd: opts.cwd, env, input: opts.input, timeoutMs: remaining, collector, stallMs: Math.min(STALL_MS(), remaining) });
+    const { env, unset } = await prepareConfig({ free: isFreeModel(model) });
+    const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(1e4, remaining / 2));
+    r = await runOpencode({ bin, args: [...opts.args(model), "--print-logs", "--log-level", "INFO"], cwd: opts.cwd, env, unset, input: opts.input, timeoutMs: remaining, collector, stallMs });
     for (const k of Object.keys(total)) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure2(r);
+    const hints = err ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
       outcome: r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1e3),
-      ...err ? { error: err } : {}
+      ...err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}
     });
     const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
     if (!err || !retryable(r) || didWork || Date.now() >= deadline - 5e3) break;
@@ -23213,7 +23232,9 @@ async function ocAsk(input, cwd = process.cwd(), progress) {
       },
       cwd: scratch,
       input: input.prompt,
-      budgetMs: (input.timeout_s ?? 180) * 1e3,
+      budgetMs: (input.timeout_s ?? 300) * 1e3,
+      // A plain question should start answering within a minute.
+      stallMs: Number(process.env.OC_ASK_STALL_SECONDS ?? 60) * 1e3,
       progress,
       skipped: chain.skipped
     });
@@ -23698,7 +23719,7 @@ function runningResult(job) {
 }
 
 // src/index.ts
-var server = new McpServer({ name: "opencode-bridge", version: "0.2.1" });
+var server = new McpServer({ name: "opencode-bridge", version: "0.2.2" });
 var tier = _enum(["free", "flash", "code", "pro"]).optional().describe(
   "Model tier: free (no cost at all, the first choice once the user agrees), flash (cheapest paid, bulk reading), code (default for coding), pro (harder reasoning). WARNING for free: free models may keep or train on prompts, files and code. Before the first free call in a session, tell the user that and ask if it's okay. Once they agree, prefer free for every task it can handle; it falls back to other free models, then to flash. Never pick free for an employer's or client's code unless the user says so."
 );
@@ -23753,7 +23774,7 @@ server.registerTool(
       tier,
       model: string2().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       files: array(string2()).optional().describe("Paths of files to attach, relative to the working directory"),
-      timeout_s: number2().int().min(10).max(900).optional().describe("Default 180"),
+      timeout_s: number2().int().min(10).max(900).optional().describe("Default 300, shared by fallback tries"),
       effort,
       fallback,
       wait_s

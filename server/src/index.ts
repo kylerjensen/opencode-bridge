@@ -8,7 +8,7 @@ import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
 import { record, runSavings, stats } from "./usage.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.2.1" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.2.2" });
 
 const tier = z
   .enum(["free", "flash", "code", "pro"])
@@ -98,7 +98,7 @@ server.registerTool(
       tier,
       model: z.string().optional().describe("Exact provider/model id; overrides tier. Free models (opencode/*, *-free) carry the same warning as the free tier"),
       files: z.array(z.string()).optional().describe("Paths of files to attach, relative to the working directory"),
-      timeout_s: z.number().int().min(10).max(900).optional().describe("Default 180"),
+      timeout_s: z.number().int().min(10).max(900).optional().describe("Default 300, shared by fallback tries"),
       effort,
       fallback,
       wait_s,
