@@ -5,15 +5,21 @@ const args = process.argv.slice(2);
 if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), cfg: process.env.OPENCODE_CONFIG, cfgText: process.env.OPENCODE_CONFIG ? fs.readFileSync(process.env.OPENCODE_CONFIG, "utf8") : null, key: process.env.OC_BRIDGE_EFFECTIVE_KEY ?? null, envKey: process.env.OPENCODE_API_KEY ?? null }) + "\n");
 if (process.env.FAKE_STDERR) process.stderr.write(process.env.FAKE_STDERR + "\n");
 const agent = args[args.indexOf("--agent") + 1];
-const model = args[args.indexOf("-m") + 1];
+// opencode 2.x: -m provider/model#variant.
+const model = args[args.indexOf("-m") + 1].split("#")[0];
 const listed = (v) => (v ?? "").split(",").includes(model);
 const msg = fs.readFileSync(0, "utf8");
 const sid = "ses_fake123";
 const emit = (type, data) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: sid, ...data }));
-const keyed = (() => {
-  try { return Boolean(JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG, "utf8")).provider?.opencode); } catch { return false; }
-})();
-if (listed(process.env.FAKE_LIMIT_MODELS) && (!keyed || process.env.FAKE_LIMIT_ALL === "1")) {
+const keyed = Boolean(process.env.OPENCODE_API_KEY) && process.env.OPENCODE_API_KEY !== "proxy-injected";
+if (args.includes("--dir")) { console.error("error: unknown flag --dir"); process.exit(2); }
+if (listed(process.env.FAKE_RETRY_MODELS)) {
+  // 2.x: opencode retries a failing provider call and reports each try as a retry event.
+  emit("step_start", { part: { id: "p0", type: "step-start" } });
+  let n = 0;
+  const msg = process.env.FAKE_RETRY_MESSAGE ?? "ERR_PROXY_TUNNEL: Proxy refused to open a tunnel: 403 Forbidden";
+  setInterval(() => emit("retry", { attempt: ++n, error: { type: "provider.transport", message: msg } }), 200);
+} else if (listed(process.env.FAKE_LIMIT_MODELS) && (!keyed || process.env.FAKE_LIMIT_ALL === "1")) {
   process.stderr.write(`timestamp=2026-12-21T06:50:00Z level=ERROR run=x message="stream error" providerID=opencode modelID=${model} error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway"\n`);
   setTimeout(() => {}, 60000);
 } else if (listed(process.env.FAKE_STALL_MODELS)) {

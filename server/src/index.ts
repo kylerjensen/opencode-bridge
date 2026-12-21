@@ -8,7 +8,7 @@ import { ensureOpencode, OPENCODE_VERSION } from "./opencode.js";
 import { record, runSavings, stats } from "./usage.js";
 import { getJob, runningResult, startJob, waitFor, waitSeconds, type Job } from "./jobs.js";
 
-const server = new McpServer({ name: "opencode-bridge", version: "0.2.3" });
+const server = new McpServer({ name: "opencode-bridge", version: "0.3.0" });
 
 const tier = z
   .enum(["free", "flash", "code", "pro"])
