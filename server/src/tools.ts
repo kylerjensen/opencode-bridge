@@ -5,9 +5,10 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { EventCollector, ensureOpencode, explainError, logHints, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
+import { EventCollector, NO_KEY_HELP, apiKey, ensureOpencode, explainError, logHints, prepareConfig, runOpencode, type RunResult, type Tokens } from "./opencode.js";
 import { gitRoot, maxTaskMs, checkRepo, resolveModels, PolicyError, isFreeModel, type Tier } from "./policy.js";
 import { covers, liveCatalog, lookup } from "./catalog.js";
+import { RUNG_NAMES, giveUp, orderModels, recordRun, startRung, type Access, type FreeRung } from "./health.js";
 
 const execFileP = promisify(execFile);
 const MAX_CHARS = () => Number(process.env.OC_MAX_RESULT_CHARS ?? 6000);
@@ -62,6 +63,8 @@ export interface Progress {
 
 export interface Attempt {
   model: string;
+  /** For a free model: whether this try went out without a key or with the user's. */
+  access?: "keyless" | "key";
   outcome: "ok" | "error" | "stalled" | "timeout" | "limited" | "skipped";
   seconds: number;
   error?: string;
@@ -120,6 +123,8 @@ async function runWithFallback(opts: {
   skipped?: Attempt[];
   /** How long a model may go without finishing its first step before the next one is tried. */
   stallMs?: number;
+  /** The caller named the first model: keep it first however its route has been doing. */
+  keepFirst?: boolean;
 }): Promise<{ r: RunResult; model: string; attempts: Attempt[] }> {
   const bin = await ensureOpencode();
   const deadline = Date.now() + opts.budgetMs;
@@ -128,23 +133,34 @@ async function runWithFallback(opts: {
   let cost = 0;
   let r: RunResult | undefined;
   let model = opts.models[0];
-  // OpenCode's free allowance covers every free model, so once it's used up the rest are skipped.
-  let freeLimited = false;
-  for (let i = 0; i < opts.models.length; i++) {
-    model = opts.models[i];
-    const free = isFreeModel(model);
-    if (free && freeLimited) {
-      attempts.push({ model, outcome: "skipped", seconds: 0, error: "OpenCode's free usage limit was reached on an earlier try" });
+  let ran = false;
+  // Free models: keyless first, then with the key if keyless is refused, then on to the paid models.
+  let rung: FreeRung = startRung(Boolean(apiKey()));
+  // Routes that failed, hit a limit or answered slowly lately go last, and come back after a cooldown.
+  const accessFor = (m: string): Access => (isFreeModel(m) && rung < 2 ? RUNG_NAMES[rung] : "key");
+  const chain = orderModels(opts.models, accessFor, Boolean(opts.keepFirst));
+  for (let i = 0; i < chain.length; i++) {
+    const free = isFreeModel(chain[i]);
+    if (free && rung === 2) {
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: `OpenCode's free models refused this session for a usage or rate limit, ${apiKey() ? "keyless and with the key" : "keyless, and no key is set to try"}` });
       continue;
     }
-    if (i > 0) await opts.beforeRetry?.();
+    // Paid models can't run without a key, and sending a made-up one only earns a 401.
+    if (!free && !apiKey()) {
+      attempts.push({ model: chain[i], outcome: "skipped", seconds: 0, error: "No OpenCode API key is set" });
+      continue;
+    }
+    model = chain[i];
+    const useKey = !free || rung === 1;
+    if (ran) await opts.beforeRetry?.();
+    ran = true;
     const collector = new EventCollector();
     if (opts.progress) {
       Object.assign(opts.progress, { phase: "running", model, attempt: i + 1, collector, attemptStartedAt: Date.now() });
     }
     const started = Date.now();
     const remaining = Math.max(1000, deadline - started);
-    const { env } = await prepareConfig();
+    const { env, unset } = await prepareConfig(useKey);
     // Leave the later models room: a silent model gets at most half the remaining time.
     const stallMs = Math.min(opts.stallMs ?? STALL_MS(), Math.max(10_000, remaining / 2));
     r = await runOpencode({
@@ -154,6 +170,7 @@ async function runWithFallback(opts: {
       args: [...opts.args(model), "--standalone", "--archived", "--print-logs", "--log-level", "info"],
       cwd: opts.cwd,
       env,
+      unset,
       input: opts.input,
       timeoutMs: remaining,
       collector,
@@ -163,27 +180,36 @@ async function runWithFallback(opts: {
     for (const k of Object.keys(total) as (keyof Tokens)[]) total[k] += r.tokens[k];
     cost += r.cost;
     const err = failure(r);
+    // Retry only a model that failed before doing any work. One that already read, wrote or ran
+    // things keeps its work: starting over on another model would pay for it all again.
+    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
+    const access: Access = free ? RUNG_NAMES[rung as 0 | 1] : "key";
+    if (!err) recordRun(model, access, free, "ok", { firstStepMs: collector.firstStepMs });
+    else if (r.limited) recordRun(model, access, free, "limited", { error: err });
+    else if (!didWork) recordRun(model, access, free, "failed", { error: err });
     const hints = err && !r.limited ? logHints(r.stderrTail) : "";
     attempts.push({
       model,
+      ...(free ? { access } : {}),
       outcome: r.limited ? "limited" : r.stalled ? "stalled" : r.timedOut ? "timeout" : err ? "error" : "ok",
       seconds: Math.round((Date.now() - started) / 1000),
       ...(err ? { error: hints ? `${err} opencode log: ${hints}` : err } : {}),
     });
     if (!err) break;
-    // Retry only a model that failed before doing any work. One that already read, wrote or ran
-    // things keeps its work: starting over on another model would pay for it all again.
-    const didWork = collector.stepsFinished > 0 && Object.keys(collector.tools).length > 0;
     if (didWork || Date.now() >= deadline - 5000) break;
     if (r.limited) {
       // A paid plan's limit covers every model on it, so another paid model won't help.
       if (!free) break;
-      freeLimited = true;
+      // A refused free try moves down the ladder, and the same model gets its next try there.
+      rung = giveUp(rung, Boolean(apiKey()));
+      if (rung < 2) chain.splice(i, 0, chain[i]);
       continue;
     }
     if (!retryable(r)) break;
   }
-  return { r: { ...r!, tokens: total, cost }, model, attempts };
+  // Every model was a paid one and there was no key to run it with.
+  if (!r) throw new PolicyError(NO_KEY_HELP);
+  return { r: { ...r, tokens: total, cost }, model, attempts };
 }
 
 /** A log line saying opencode hit a usage or rate limit, which it otherwise retries silently. */
@@ -247,6 +273,7 @@ export async function ocAsk(input: AskInput, cwd = process.cwd(), progress?: Pro
       stallMs: Number(process.env.OC_ASK_STALL_SECONDS ?? 60) * 1000,
       progress,
       skipped: chain.skipped,
+      keepFirst: Boolean(input.model),
     });
     const err = failure(r);
     return {
@@ -494,6 +521,7 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
       budgetMs: Math.min((input.timeout_s ?? Infinity) * 1000, maxTaskMs(repoCfg)),
       progress,
       skipped: chain.skipped,
+      keepFirst: Boolean(input.model),
       // A model that failed before doing work may still have left a stray file: start the next one clean.
       beforeRetry: async () => {
         await git(workRoot, ["reset", "-q", "--hard", startHead]);

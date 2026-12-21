@@ -71,6 +71,11 @@ export class EventCollector {
   /** Steps the model has finished: proof that it is answering. */
   stepsFinished = 0;
   lastTool?: string;
+  /** Milliseconds from the start of the run to the model's first finished step: how fast it answers. */
+  firstStepMs?: number;
+  private startedAt = Date.now();
+  /** The type opencode gave the last error, such as "provider.free-limit". */
+  lastErrorType?: string;
   /** Times opencode retried a failing provider call, and the last reason it gave. */
   retries = 0;
   lastRetryError?: string;
@@ -106,6 +111,7 @@ export class EventCollector {
       }
       case "step_finish": {
         this.stepsFinished++;
+        this.firstStepMs ??= Date.now() - this.startedAt;
         this.cost += num(part.cost);
         const t = part.tokens ?? {};
         this.tokens.input += num(t.input);
@@ -117,6 +123,7 @@ export class EventCollector {
       }
       case "error":
         this.errors.push(errorMessage(ev.error));
+        if (typeof ev.error?.type === "string") this.lastErrorType = ev.error.type;
         break;
       case "retry":
         // 2.x: opencode is retrying a failed provider call on its own.
@@ -227,8 +234,11 @@ export const BASE_CONFIG: Record<string, any> = {
       mode: "primary",
       prompt:
         "Answer the question directly and concisely. Do not use tools. If asked for JSON, return only valid JSON with no code fences.",
+      // `read` stays on although the agent is told not to use tools: OpenCode's free models refuse a
+      // request that carries no tools at all ("Free usage limit reached"). The scratch directory
+      // it runs in is empty and reads outside it are denied, so there is nothing to read.
       tools: {
-        write: false, edit: false, bash: false, read: false, grep: false, glob: false, list: false,
+        write: false, edit: false, bash: false, grep: false, glob: false, list: false,
         webfetch: false, websearch: false, skill: false, task: false, todowrite: false, todoread: false,
         // opencode 2.x names.
         shell: false, subagent: false, execute: false, question: false, browser: false,
@@ -237,28 +247,41 @@ export const BASE_CONFIG: Record<string, any> = {
   },
 };
 
-/** Stand-in key when no real one is set: in a cloud session the agent proxy swaps in the real key. */
-export const PLACEHOLDER_KEY = "proxy-injected";
+/** What to tell the user when a paid model is asked for and no key is set. */
+export const NO_KEY_HELP =
+  "No OpenCode API key is set, and the paid models (tiers flash, code and pro) need one. " +
+  "Set the plugin's API key option (/plugin configure opencode-bridge) or the OPENCODE_API_KEY environment variable. " +
+  "In a Claude Code cloud session, set it as an environment variable on the environment. The free tier works without a key.";
+
+/** The user's OpenCode key: the plugin's setting, else OPENCODE_API_KEY. Undefined when neither is set. */
+export function apiKey(): string | undefined {
+  return process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || undefined;
+}
 
 /**
- * Writes the runtime opencode config and returns the env for opencode. Every model gets a key,
- * free ones included: the real one from the plugin's setting or OPENCODE_API_KEY, else a stand-in.
- * The key travels by environment variable (OPENCODE_API_KEY, and the config's {env:} reference)
- * and is never written to disk.
+ * Writes the runtime opencode config and returns the env for opencode. With useKey and a key set,
+ * opencode gets the key for every provider. Otherwise it gets none at all, and any key in the
+ * bridge's own environment is removed from the child's: that is the keyless free tier, and a
+ * paid model is refused before it gets here. A made-up key is never sent, because OpenCode
+ * answers it with a 401 even on free models. The key travels by environment variable
+ * (OPENCODE_API_KEY, and the config's {env:} reference) and is never written to disk.
  */
-export async function prepareConfig(): Promise<{ env: Record<string, string>; realKey: boolean }> {
+export async function prepareConfig(useKey: boolean): Promise<{ env: Record<string, string>; unset: string[] }> {
   const config: Record<string, any> = structuredClone(BASE_CONFIG);
-  const real = process.env.OC_BRIDGE_API_KEY?.trim() || process.env.OPENCODE_API_KEY?.trim() || "";
-  const key = real || PLACEHOLDER_KEY;
-  const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
-  config.provider = { "opencode-go": keyRef, opencode: keyRef };
-  const env: Record<string, string> = { OC_BRIDGE_EFFECTIVE_KEY: key, OPENCODE_API_KEY: key };
+  const key = useKey ? apiKey() : undefined;
+  const env: Record<string, string> = {};
+  if (key) {
+    const keyRef = { options: { apiKey: "{env:OC_BRIDGE_EFFECTIVE_KEY}" } };
+    config.provider = { "opencode-go": keyRef, opencode: keyRef };
+    env.OC_BRIDGE_EFFECTIVE_KEY = key;
+    env.OPENCODE_API_KEY = key;
+  }
   const dir = dataDir();
   await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, "opencode.runtime.json");
+  const file = path.join(dir, `opencode.${key ? "keyed" : "keyless"}.json`);
   await fs.writeFile(file, JSON.stringify(config, null, 2));
   env.OPENCODE_CONFIG = file;
-  return { env, realKey: Boolean(real) };
+  return { env, unset: key ? [] : ["OPENCODE_API_KEY", "OC_BRIDGE_API_KEY", "OC_BRIDGE_EFFECTIVE_KEY"] };
 }
 
 export interface RunOptions {
@@ -282,6 +305,9 @@ export interface RunOptions {
    */
   stallMs?: number;
 }
+
+/** Error types that mean the account or the free tier is out of allowance, not that the request was bad. */
+const LIMIT_TYPE = /limit|go-active|quota/i;
 
 export function runOpencode(opts: RunOptions): Promise<RunResult> {
   return new Promise((resolve) => {
@@ -318,6 +344,10 @@ export function runOpencode(opts: RunOptions): Promise<RunResult> {
     };
     rl.on("line", (line) => {
       const type = collector.handle(line);
+      // opencode names its refusals: provider.free-limit, provider.go-active and the like.
+      if (type === "error" && collector.lastErrorType && LIMIT_TYPE.test(collector.lastErrorType)) {
+        limitHit(collector.errors.at(-1) ?? collector.lastErrorType);
+      }
       // A retry is opencode failing again, not the model showing life.
       if (type === "retry") {
         const said = collector.lastRetryError ?? "";
@@ -383,9 +413,9 @@ export function explainError(msg: string): string {
   if (/model.*not found|not ?found.*model|unknown model|ProviderModelNotFound|model.*(not available|unavailable|deprecated|disabled)/i.test(msg))
     return `OpenCode doesn't offer this model now (free models come and go). ${msg}`;
   if (/401|unauthori[sz]ed|invalid api key/i.test(msg))
-    return `OpenCode rejected the key (401). In a cloud session, check the Bearer network secret for opencode.ai; locally, set the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
+    return `OpenCode rejected the key (401). Check the plugin's API key option or OPENCODE_API_KEY. (${msg.slice(0, 200)})`;
   if (/agent proxy|tunnel|403 forbidden/i.test(msg))
-    return "This session can't reach opencode.ai. Add a network secret (or an allowed domain) for opencode.ai on the cloud environment.";
+    return "This session can't reach opencode.ai. In a cloud session, allow the opencode.ai domain in the environment's network settings.";
   if (/429|rate.?limit|quota|usage limit|limit reached|insufficient/i.test(msg))
     return `OpenCode's usage or rate limit was reached. Wait for it to reset, or use another model. (${msg.slice(0, 200)})`;
   return msg;

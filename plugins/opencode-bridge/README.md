@@ -8,7 +8,7 @@ It adds four MCP tools, a skill that tells Claude when to use them, and a hook t
 | --- | --- |
 | `oc_ask` | Sends a self-contained prompt, optionally with attached files, to a model with every tool turned off, and returns the answer with token counts and cost. |
 | `oc_code` | Runs a coding task in a fresh git worktree on a new `oc/...` branch, commits the result, and returns the changed files, a diffstat and the commands to review, merge or discard it. In a folder that isn't a git repo it works on a copy and returns a patch to apply. `mode: "plan"` investigates without changing anything. |
-| `oc_stats` | Totals for this session or the whole log: OpenCode cost, OpenCode tokens, and an estimate of the Claude tokens saved after the cost of handing off. |
+| `oc_stats` | Which routes are working and how fast, plus totals for this session or the whole log: OpenCode cost, OpenCode tokens, and an estimate of the Claude tokens saved after the cost of handing off. |
 | `oc_result` | Waits for a call that returned `status: "running"`, or with `wait_s: 0` reports its progress (phase, model, steps, tokens so far and its latest message). Calls wait about 45 seconds, then hand back a `job_id`, because clients cut tool calls off after about a minute and coding runs often take longer. |
 
 ## Requirements
@@ -23,7 +23,9 @@ It adds four MCP tools, a skill that tells Claude when to use them, and a hook t
 2. **Give it a key.** Pick one:
    - **The plugin's masked setting:** run `/plugin configure opencode-bridge` and enter the key, or pipe it in with `claude plugin configure`.
    - **An environment variable:** set `OPENCODE_API_KEY` before starting Claude Code.
-   - **Claude Code cloud sessions:** add a Bearer network secret for host `opencode.ai` on the cloud environment and leave the plugin's setting empty. The plugin sends a placeholder and the environment's proxy adds the real key, which never enters the session's VM. The secret also lets the session reach `opencode.ai`.
+   - **Claude Code cloud sessions:** add `OPENCODE_API_KEY` as an environment variable on the cloud environment, then start a new session, because variables only load when a session starts. The environment must also allow the `opencode.ai` domain.
+
+   Without a key, only the `free` tier works. The paid tiers (`flash`, `code`, `pro`) fail at once with a message that says how to set one. The plugin never sends a made-up key, which OpenCode rejects with a 401 even for free models.
 3. **Optional: per-repo control.** Delegation works in any repo by default. To keep a repo's code from being sent to OpenCode, add `.opencode-bridge.json` at its root:
 
    ```json
@@ -49,11 +51,13 @@ If Claude says the tools aren't available, the plugin's MCP server hasn't starte
 
 Override them per repo with `tiers`, or for everything with `OC_MODEL_FREE`, `OC_MODEL_FLASH`, `OC_MODEL_CODE` and `OC_MODEL_PRO`.
 
-Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which makes them the biggest saving here. The bridge sends your key with them too. OpenCode limits free use; once it reports `Free usage limit reached`, the bridge stops that try at once and skips the other free models, since the limit covers them all, and the call falls back to paid `flash`. Some keep or train on prompts and code, so the tool's description tells Claude to say so and ask you before the first free call in a session. Once you agree, Claude uses `free` first for anything it can handle. It never picks free for an employer's or client's code unless you say so. To turn free models off for a repo, set `"allow_free_models": false` in its `.opencode-bridge.json`; to turn them off everywhere, set `OC_ALLOW_FREE_MODELS=0`.
+Free Zen models (`opencode/*`, `*-free`, `*contributor*`) cost nothing, which makes them the biggest saving here. It reaches them in order: first with no key, the way OpenCode's own app does when you're signed out; then with your key if the keyless try is refused for a usage or rate limit; then the paid tiers if that is refused too. OpenCode names these refusals `provider.free-limit` (free usage limit reached) and `provider.go-active` (a Go account sent to a free model), and the bridge stops the try as soon as it sees one. Some keep or train on prompts and code, so the tool's description tells Claude to say so and ask you before the first free call in a session. Once you agree, Claude uses `free` first for anything it can handle. It never picks free for an employer's or client's code unless you say so. To turn free models off for a repo, set `"allow_free_models": false` in its `.opencode-bridge.json`; to turn them off everywhere, set `OC_ALLOW_FREE_MODELS=0`.
 
 **Reasoning effort.** Both tools take `effort`: `low`, `medium`, `high` or `max`. It becomes the model's variant (`provider/model#high`), and `medium` or nothing keeps the model's default. Most Go models offer `low`, `high` and `max`.
 
 **Fallback.** Before a call, the bridge checks each tier's models against OpenCode's live model lists (`https://opencode.ai/inference/v1/models` and `/inference/go/v1/models`) and skips any that OpenCode no longer offers, because free models come and go every few weeks. When every listed free model is gone, it tries other free models on the live list. If the lists can't be read, it uses its own list.
+
+**Route memory.** The bridge keeps track of each route, a model reached keyless or with your key: whether it worked and how fast it started answering. A route that fails goes to the back of the line, and a route whose first step took longer than `OC_SLOW_SECONDS` goes behind the healthy ones, both for a cooldown that doubles with each failure in a row (`OC_COOLDOWN_SECONDS`, 60 by default, up to ten minutes). A refused keyless or keyed way into the free models is skipped the same way, so later calls don't each spend a try finding that out. Routes come back once their cooldown ends, a model you name yourself always stays first, and `oc_stats` shows how every route is doing. The memory lasts as long as the Claude Code session.
 
 Then, if a model returns an overload or availability error, or hasn't finished a single step in time (a minute for `oc_ask`, `OC_ASK_STALL_SECONDS`; at once when opencode's log reports a usage or rate limit, which it would otherwise retry quietly for minutes; three minutes for `oc_code`, `OC_STALL_SECONDS`; never more than half the time left), the bridge stops it and tries the tier's next model. It retries only a model that failed before doing any work. A model that already read, wrote or ran something keeps its work on the branch, because starting over on another model would pay for all of it again. Account errors such as a bad key or a used-up plan don't fall back either. Every try is listed in `attempts`, with the raw error and the lines of opencode's own log that explain it (keys masked), and tokens and cost add up across them. The default chains:
 
@@ -89,7 +93,7 @@ Use a **dedicated OpenCode key** for this plugin, one you can revoke without bre
 - **At rest.** A key entered in the masked setting goes to Claude Code's credential store. On Linux that's the plain-text file `~/.claude/.credentials.json` with mode `0600`, under `pluginSecrets`. It isn't encrypted, so any process running as your user can read it. Claude Code's docs say macOS keeps credentials in the encrypted Keychain; that hasn't been verified for plugin secrets yet.
 - **While running.** Claude Code passes the key to the plugin's MCP server as an environment variable, and the server passes it to `opencode` the same way. On Linux, any process running as your user can read another process's environment from `/proc/<pid>/environ`. That includes commands Claude runs and the shell commands the OpenCode model runs inside `oc_code`.
 - **Not written elsewhere.** The plugin never writes the key to disk: its generated opencode config refers to the variable by name. In a test run (with the network blocked), opencode didn't write it to its database or debug log either.
-- **Cloud sessions.** A network secret on the environment is safer than the masked setting, because the key stays outside the VM.
+- **Cloud sessions.** An environment variable is visible to everything in the session's VM, the delegated model included. Use a dedicated key there too.
 
 So a model you delegate to, or a prompt injection in the code it reads, could read the key and try to send it out. The plugin's opencode config denies `curl`, `wget`, `ssh`, web fetch and web search for the delegated model, but command-pattern rules can be bypassed. To limit the damage if a key leaks:
 
@@ -105,10 +109,12 @@ So a model you delegate to, or a prompt injection in the code it reads, could re
 
 | Variable | Effect |
 | --- | --- |
-| `OPENCODE_API_KEY` | Key to use when the masked setting is empty. opencode always gets this variable: the real key, or the stand-in `proxy-injected` when none is set, which a cloud network secret replaces |
+| `OPENCODE_API_KEY` | Key to use when the masked setting is empty. With no key at all, opencode gets none and only free models run |
 | `OC_BRIDGE_OPENCODE_BIN` | Path to an `opencode` binary to use instead of installing one |
 | `OC_MODEL_FLASH`, `OC_MODEL_CODE`, `OC_MODEL_PRO` | Default model per tier |
 | `OC_ALLOW_FREE_MODELS=1` | Allow free models everywhere |
+| `OC_COOLDOWN_SECONDS` | How long a failing, limited or slow route is passed over, doubling per failure in a row (default 60, `0` turns route memory off) |
+| `OC_SLOW_SECONDS` | A route whose first finished step takes longer than this counts as slow (default 45) |
 | `OC_BRIDGE_REQUIRE_OPTIN=1` | Require a per-repo opt-in (same as the plugin setting) |
 | `OC_MAX_TASK_MINUTES` | Default time limit for `oc_code`, 1 to 60 (default 15) |
 | `OC_BRIDGE_USAGE_LOG` | Where savings tracking writes its log (default `usage.jsonl` in the plugin's data folder), or `off` |
