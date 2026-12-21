@@ -1,6 +1,6 @@
 {
   "name": "opencode-bridge-server",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "MCP server that lets Claude Code delegate work to OpenCode",
