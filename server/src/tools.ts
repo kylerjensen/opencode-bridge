@@ -416,6 +416,29 @@ async function makeSnapshot(dir: string): Promise<{ snap: string; base: string; 
 
 const COMMITTER = ["-c", "user.name=OpenCode via oc_code", "-c", "user.email=oc-bridge@localhost"];
 
+/**
+ * Files a model's own test or build run leaves behind, which no task asks to commit. They stay
+ * out of oc_code's commits even in a repo with no .gitignore for them.
+ */
+export const BUILD_OUTPUT = [
+  "**/__pycache__/**", "**/*.pyc", "**/*.pyo", "**/.pytest_cache/**", "**/.mypy_cache/**",
+  "**/.ruff_cache/**", "**/.tox/**", "**/*.egg-info/**", "**/.coverage", "**/htmlcov/**",
+  "**/node_modules/**", "**/.DS_Store", "**/.gradle/**", "**/.next/**", "**/target/debug/**",
+];
+const glob = (p: string) => `:(glob)${p}`;
+
+/** Stages everything but build output; returns the new build-output files it left out. */
+async function stageWork(dir: string): Promise<string[]> {
+  await git(dir, ["add", "-A", "--", ".", ...BUILD_OUTPUT.map((p) => `:(exclude,glob)${p}`)]);
+  const left = (await git(dir, ["ls-files", "-o", "--exclude-standard", "--", ...BUILD_OUTPUT.map(glob)])).trim();
+  return left ? left.split("\n") : [];
+}
+
+/** Told to every oc_code run: cheap models like to tidy up things nobody asked about. */
+const SCOPE_RULE =
+  "Change only what this task asks for. Don't add, fix or refactor anything else, even if it looks wrong or missing: " +
+  "mention it in your final summary instead. Don't commit or leave behind build output such as __pycache__ or test caches.";
+
 export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: Progress): Promise<CodeOutput> {
   const mode = input.mode ?? "edit";
   const warnings: string[] = [];
@@ -504,9 +527,9 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
   let r: RunResult;
   let model: string;
   let attempts: Attempt[];
-  const task = input.verify
-    ? `${input.task}\n\nWhen you're done, this command must pass: ${input.verify}`
-    : input.task;
+  const task =
+    (input.verify ? `${input.task}\n\nWhen you're done, this command must pass: ${input.verify}` : input.task) +
+    `\n\n${SCOPE_RULE}`;
   try {
     ({ r, model, attempts } = await runWithFallback({
       models,
@@ -553,7 +576,11 @@ export async function ocCode(input: CodeInput, cwd = process.cwd(), progress?: P
 
   // Commit whatever OpenCode changed, even after a failure, so nothing is lost.
   if (progress) progress.phase = "committing";
-  await git(workRoot, ["add", "-A"]);
+  const leftOut = await stageWork(workRoot);
+  if (leftOut.length) {
+    const shown = leftOut.slice(0, 3).join(", ") + (leftOut.length > 3 ? ` and ${leftOut.length - 3} more` : "");
+    warnings.push(`Left ${leftOut.length} build-output file(s) out of the commit: ${shown}.`);
+  }
   const dirty = (await git(workRoot, ["diff", "--cached", "--name-only"])).trim().length > 0;
   if (dirty) {
     await git(workRoot, [...COMMITTER, "commit", "--no-verify", "-q", "-m", `oc_code: ${input.task.split("\n")[0].slice(0, 72)}`]);

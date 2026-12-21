@@ -104,6 +104,18 @@ test("oc_code works in a repo with no config file", async () => {
   });
 });
 
+test("oc_code leaves build output out of its commit and tells the model to stay in scope", async () => {
+  const repo = makeRepo();
+  await withServer(repo, { FAKE_BUILD_OUTPUT: "1" }, async ({ call }) => {
+    const s = (await call("oc_code", { task: "add hello" })).structuredContent;
+    assert.equal(s.status, "ok");
+    assert.deepEqual(s.files_changed.map((f) => f.path), ["hello.txt"]);
+    assert.ok(s.warnings.some((w) => /Left 2 build-output file/.test(w)), s.warnings.join(" | "));
+    const sent = execFileSync("git", ["-C", repo, "show", `${s.branch}:hello.txt`], { encoding: "utf8" });
+    assert.match(sent, /Change only what this task asks for/);
+  });
+});
+
 test("a repo can opt out", async () => {
   const repo = makeRepo({ optIn: false });
   await withServer(repo, {}, async ({ call }) => {
